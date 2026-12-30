@@ -1,10 +1,10 @@
-# Index file, version 2
+# Index file, version 3
 
 An index file holds a batch of pages and never changes. It has two parts:
 
 | Part | Contents | Read |
 |---|---|---|
-| blocks | texts of the pages, lists of pages for each term | in ranges, on demand |
+| blocks | texts of the pages, pairs of neighbouring words, lists of pages for each term | in ranges, on demand |
 | local part | everything that tells which ranges a search needs | once, as a whole |
 
 Pages are numbered from 0 in the order in which they were added. A term is known by its **key** of 6 bytes, highest first, and terms are sorted by it.
@@ -27,7 +27,7 @@ Pages are numbered from 0 in the order in which they were added. A term is known
 
 ## Blocks
 
-The texts come first, then the terms by rising key. Blocks of short lists and long lists alternate as the keys demand.
+The texts come first, then the pairs of all pages, then the terms by rising key. Blocks of short lists and long lists alternate as the keys demand.
 
 **Frame of texts**: a Zstandard frame. It holds whole records of consecutive pages and is closed at 16 KiB. Each record begins with its length as a number, then
 
@@ -35,6 +35,8 @@ The texts come first, then the terms by rising key. Blocks of short lists and lo
 |---|---|
 | seconds since 1970, language (see below) | two numbers |
 | address, title, headings, identity, text | each a number with the length, then the bytes. Title, headings and text are empty if the caller keeps them |
+
+**Pairs of a page**: a filter that tells which terms stand side by side. For a pair of terms with the keys $a$, $b$ as numbers let $h = m(m(m(m(a)) \oplus b))$. In a filter with $8n$ bits the pair sets bit $\lfloor (h \bmod 2^{32})\, 8n / 2^{32} \rfloor$ and bit $\lfloor (\lfloor h / 2^{32} \rfloor \bmod 2^{31})\, 8n / 2^{31} \rfloor$, where bit $i$ is bit $i \bmod 8$ of byte $\lfloor i / 8 \rfloor$. The pairs are, within a field, those of a term that the word before ends with and a term that the next word begins with, and those of consecutive parts of one word. A word begins and ends with its terms as a whole, begins with those of its first part and ends with those of its last one. The filter has $n = \lfloor s\, 2^{\lfloor (l - 1) / 4 \rfloor} / 8 \rfloor$ bytes with $s = 16, 19, 23, 27$ for $(l - 1) \bmod 4 = 0, 1, 2, 3$, and none for level $l = 0$. The level is the smallest one with $3n$ not below the number of different pairs, so that a pair that a page does not have is found in it about once in 4 times.
 
 **Block of short lists**: terms on fewer than 2048 pages. It is closed with 128 terms or at 4096 pages in all lists together. All its parts are packed numbers:
 
@@ -64,7 +66,9 @@ The impact of a term in a page is $w / (k_1 + w)$ with $w$ as in README.md. It i
 | 7 long lists | dictionary of keys. The number is the place of the table in section 8 |
 | 8 tables | see below |
 | 9 short lists | dictionary with the first key of each block of short lists. The number is $2^{23}$ times the place of the block plus its length |
+| 10 level of pairs | column over pages |
+| 11 place of pairs | column over the groups of 128 pages with the place of the first filter in the file, and at the end the place behind the last one. The filters of a group follow each other |
 
 **Table of a long list**: the count of pages and the place of its first block in the file as numbers. 32 bytes $\operatorname{round}(8 \log_2(1 + c_i))$ with the count $c_i$ of pages with impact $i$ from 0 to 31. A byte with the count of layers. For each layer a byte with its smallest impact and the count of its pages as a number. Then for each layer in groups of 128 blocks three sets of packed numbers: last page minus last page of the block before minus the count of pages in the block, length of the block, and 31 minus the largest impact in it. The blocks of all layers follow each other in the file.
 
-**Footer**, 104 bytes: longs with the number of pages, the length of the blocks, which is also where the local part begins, the places of the nine sections and of the footer within the local part, then the eight characters `fsearch2`.
+**Footer**, 120 bytes: longs with the number of pages, the length of the blocks, which is also where the local part begins, the places of the eleven sections and of the footer within the local part, then the eight characters `fsearch3`.

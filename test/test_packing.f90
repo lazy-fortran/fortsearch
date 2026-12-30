@@ -9,6 +9,8 @@ program test_packing
     use fortsearch_keys, only: KEY_BYTES, key_of, key_number
     use fortsearch_lists
     use fortsearch_packing, only: pack_numbers, unpack_numbers, PACK_MAX
+    use fortsearch_pairs
+    use fortsearch_question, only: question_t, question_parse
     use fortsearch_postings, only: postings_t, read_pages
     use fortsearch_short
     use fortsearch_sorting, only: sort_texts
@@ -24,6 +26,7 @@ program test_packing
     call check_keys()
     call check_short_lists()
     call check_long_list()
+    call check_pairs()
     call check_damage()
     call test_suite_summary(suite)
     call test_suite_exit(suite)
@@ -36,6 +39,52 @@ contains
         call random_number(x)
         random_below = min(int(x * n), n - 1)
     end function random_below
+
+    subroutine check_pairs()
+        !! A filter knows all pairs of its page in their order, and takes a
+        !! quarter of the others for pairs of the page: two bits have to be
+        !! set, each of which is with 1 - exp(-2 * 3 / 8) to 1 - exp(-2 * 2.5 / 8).
+        type(pairs_t), allocatable :: pairs
+        type(bytes_t) :: a
+        integer :: k, found, swapped, others
+        allocate (pairs)
+        call pairs_clear(pairs)
+        call pairs_end(pairs)
+        do k = 1, 1000
+            call pairs_word(pairs, [linked_t(key_number(key_of(word_of(k))), -1_int8)], 1)
+        end do
+        call pairs_filter(pairs, a)
+        call test_assert(suite, a%n - 1 == filter_bytes(int(a%b(1))) .and. a%n > 330 .and. a%n < 400, 'size of a filter')
+        found = 0
+        swapped = 0
+        others = 0
+        do k = 1, 999
+            call count_if(a%b(2:a%n), k, k + 1, found)
+            call count_if(a%b(2:a%n), k + 1, k, swapped)
+            call count_if(a%b(2:a%n), k, k + 2, others)
+        end do
+        call test_assert(suite, found == 999, 'all pairs of the page')
+        call test_assert(suite, swapped > 170 .and. swapped < 340, 'a quarter of the pairs in the other order')
+        call test_assert(suite, others > 170 .and. others < 340, 'a quarter of other pairs')
+    end subroutine check_pairs
+
+    subroutine count_if(filter, first, second, n)
+        !! Adds 1 if the filter may have the pair of made words.
+        integer(int8), intent(in), contiguous :: filter(:)
+        integer, intent(in) :: first, second
+        integer, intent(inout) :: n
+        type(question_t), allocatable :: question
+        type(wanted_pairs_t) :: wanted
+        allocate (question)
+        call question_parse('"'//word_of(first)//' '//word_of(second)//'"', question)
+        call wanted_pairs(question, wanted)
+        if (wanted%n == 1 .and. may_have(filter, wanted)) n = n + 1
+    end subroutine count_if
+
+    character(len=5) function word_of(number)
+        integer, intent(in) :: number
+        write (word_of, '(a, i4.4)') 'w', number
+    end function word_of
 
     subroutine check_known_bytes()
         !! Worked out by hand from FORMAT.md.

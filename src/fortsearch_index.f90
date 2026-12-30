@@ -9,17 +9,19 @@ module fortsearch_index
     use fortsearch_layout
     use fortsearch_lists, only: blocks_t, blocks_read
     use fortsearch_packing, only: PACK_MAX
+    use fortsearch_pairs, only: filter_bytes, FILTER_LEVELS
     use fortsearch_storage, only: block_reader_t, range_t, NAME_MAX
     implicit none
     private
-    public :: index_open, index_open_bytes, index_close, index_remove, index_list, index_short_block, index_frame, is_removed
+    public :: index_open, index_open_bytes, index_close, index_remove, index_list, index_short_block, &
+        index_frame, index_pairs, is_removed
 
     type, public :: index_t
         character(len=NAME_MAX) :: name = ''
         integer(int64) :: pages = 0
         integer(int64) :: blocks_bytes = 0                          ! what may be missing locally
         integer(int8), pointer, contiguous :: top(:) => null()      ! what may not
-        type(column_t) :: time, language, site, frame_first, frame_place
+        type(column_t) :: time, language, site, frame_first, frame_place, pair_level, pair_place
         type(dictionary_t) :: sites, long, sparse
         integer(int64) :: tables = 0
         integer(int64) :: section(SECTIONS + 1) = 0
@@ -96,6 +98,8 @@ contains
         call open_column(index, SECTION_SITE, index%pages, index%site, ok)
         call open_column(index, SECTION_FRAME_FIRST, -1_int64, index%frame_first, ok)
         call open_column(index, SECTION_FRAME_PLACE, index%frame_first%count, index%frame_place, ok)
+        call open_column(index, SECTION_PAIR_LEVEL, index%pages, index%pair_level, ok)
+        call open_column(index, SECTION_PAIR_PLACE, index%pair_level%groups + 1, index%pair_place, ok)
         call open_dictionary(index, SECTION_SITES, index%sites, ok)
         call open_dictionary(index, SECTION_LONG, index%long, ok)
         call open_dictionary(index, SECTION_SPARSE, index%sparse, ok)
@@ -221,21 +225,49 @@ contains
         call column_last_not_above(index%top, index%frame_first, page, number, first, behind)
         ok = number >= 0 .and. behind > page
         if (.not. ok) return
-        call frame_place(index, number, place)
-        call frame_place(index, number + 1, next)
+        call one_of(index, index%frame_place, number, place)
+        call one_of(index, index%frame_place, number + 1, next)
         length = next - place
         ok = place >= 0 .and. length > 0 .and. next <= index%blocks_bytes
     end subroutine index_frame
 
-    subroutine frame_place(index, number, place)
+    subroutine index_pairs(index, page, place, length, level, ok)
+        !! The filter with the pairs of words of the page, and its level.
         type(index_t), intent(in) :: index
+        integer(int64), intent(in) :: page
+        integer(int64), intent(out) :: place, length
+        integer, intent(out) :: level
+        logical, intent(out) :: ok
+        integer(int64) :: levels(PACK_MAX)
+        integer :: k
+        place = 0
+        length = 0
+        level = 0
+        call column_group(index%top, index%pair_level, page / PACK_MAX, levels, ok)
+        if (.not. ok) return
+        call one_of(index, index%pair_place, page / PACK_MAX, place)
+        ok = place >= 0
+        do k = 1, int(mod(page, int(PACK_MAX, int64))) + 1
+            ok = ok .and. levels(k) >= 0 .and. levels(k) <= FILTER_LEVELS
+            if (.not. ok) return
+            place = place + length
+            level = int(levels(k))
+            length = filter_bytes(level)
+        end do
+        ok = place + length <= index%blocks_bytes
+    end subroutine index_pairs
+
+    subroutine one_of(index, column, number, value)
+        !! -1 if the bytes are damaged.
+        type(index_t), intent(in) :: index
+        type(column_t), intent(in) :: column
         integer(int64), intent(in) :: number
-        integer(int64), intent(out) :: place
+        integer(int64), intent(out) :: value
         integer(int64) :: values(PACK_MAX)
         logical :: ok
-        call column_group(index%top, index%frame_place, number / PACK_MAX, values, ok)
-        place = -1
-        if (ok) place = values(mod(number, int(PACK_MAX, int64)) + 1)
-    end subroutine frame_place
+        call column_group(index%top, column, number / PACK_MAX, values, ok)
+        value = -1
+        if (ok) value = values(mod(number, int(PACK_MAX, int64)) + 1)
+    end subroutine one_of
 
 end module fortsearch_index

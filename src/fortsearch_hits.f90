@@ -15,6 +15,12 @@ module fortsearch_hits
     private
     public :: want_text, make_hit, hit_show, page_meets, read_page
 
+    type, public :: opened_t
+        !! Texts that were unpacked last, from the place `at`.
+        integer(int64) :: at = -1
+        integer(int8), allocatable :: texts(:)
+    end type opened_t
+
     type, public :: hit_t
         integer :: file = 0                          ! number of the index file
         integer(int32) :: page = 0                   ! in the file, from 0
@@ -42,22 +48,25 @@ contains
         if (ok) call want(reading, index%name, place, length, 0_int64, at)
     end subroutine want_text
 
-    subroutine open_page(index, page, bytes, at, texts, record, ok)
+    subroutine open_page(index, page, bytes, at, opened, record, ok)
         !! The record of a page from what `want_text` asked for.
         type(index_t), intent(in) :: index
         integer(int32), intent(in) :: page
         integer(int8), intent(in), contiguous :: bytes(:)
         integer(int64), intent(in) :: at
-        integer(int8), allocatable, intent(out) :: texts(:)
+        type(opened_t), intent(inout) :: opened
         type(record_t), intent(out) :: record
         logical, intent(out) :: ok
         integer(int64) :: place, length, first, behind
         integer :: status
         call index_frame(index, int(page, int64), place, length, first, behind, ok)
         if (.not. ok) return
-        call zstd_decompress(bytes(at + 1:at + length), texts, status)
-        ok = status == ZIP_OK
-        if (ok) call read_page(texts, page - first, record, ok)
+        if (opened%at /= at) then
+            call zstd_decompress(bytes(at + 1:at + length), opened%texts, status)
+            ok = status == ZIP_OK
+            opened%at = merge(at, -1_int64, ok)
+        end if
+        if (ok) call read_page(opened%texts, page - first, record, ok)
     end subroutine open_page
 
     subroutine make_hit(hit, index, q, weight, bytes, at, ok)
@@ -69,15 +78,15 @@ contains
         integer(int8), intent(in), contiguous :: bytes(:)
         integer(int64), intent(in) :: at
         logical, intent(out) :: ok
-        integer(int8), allocatable :: texts(:)
+        type(opened_t) :: opened
         character(len=:), allocatable :: title, body
         type(record_t) :: record
-        call open_page(index, hit%page, bytes, at, texts, record, ok)
+        call open_page(index, hit%page, bytes, at, opened, record, ok)
         if (.not. ok) return
-        call take_text(texts, record%address, hit%address)
-        call take_text(texts, record%title, title)
-        call take_text(texts, record%identity, hit%identity)
-        call take_text(texts, record%body, body)
+        call take_text(opened%texts, record%address, hit%address)
+        call take_text(opened%texts, record%title, title)
+        call take_text(opened%texts, record%identity, hit%identity)
+        call take_text(opened%texts, record%body, body)
         hit%time = record%time
         hit%language = language_name(int(record%language))
         call add_texts(hit, q, weight, title, body)
@@ -122,7 +131,7 @@ contains
         hit%mark = passage%mark - passage%first + 1
     end subroutine add_texts
 
-    subroutine page_meets(index, page, q, weight, bytes, at, meets, ok)
+    subroutine page_meets(index, page, q, weight, bytes, at, opened, meets, ok)
         !! Whether the page has the phrases of the question. Without texts in
         !! the file nothing speaks against it.
         type(index_t), intent(in) :: index
@@ -131,17 +140,17 @@ contains
         real(real32), intent(in) :: weight(:)
         integer(int8), intent(in), contiguous :: bytes(:)
         integer(int64), intent(in) :: at
+        type(opened_t), intent(inout) :: opened
         logical, intent(out) :: meets, ok
-        integer(int8), allocatable :: texts(:)
         type(text_t) :: text(PAGE_TEXTS)
         type(record_t) :: record
         meets = .false.
-        call open_page(index, page, bytes, at, texts, record, ok)
+        call open_page(index, page, bytes, at, opened, record, ok)
         if (.not. ok) return
-        call take_text(texts, record%title, text(1)%text)
-        call take_text(texts, record%headings, text(2)%text)
-        call take_text(texts, record%body, text(3)%text)
-        call take_text(texts, record%address, text(4)%text)
+        call take_text(opened%texts, record%title, text(1)%text)
+        call take_text(opened%texts, record%headings, text(2)%text)
+        call take_text(opened%texts, record%body, text(3)%text)
+        call take_text(opened%texts, record%address, text(4)%text)
         meets = len(text(1)%text) + len(text(2)%text) + len(text(3)%text) == 0
         if (.not. meets) call meets_phrases(q, weight, text, int(record%language), meets)
     end subroutine page_meets

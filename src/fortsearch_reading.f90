@@ -29,7 +29,8 @@ contains
 
     subroutine want(r, file, place, length, gap, at)
         !! `at` is where the bytes will be in the next round. They join the
-        !! range before them if it ends at most `gap` bytes in front of them.
+        !! range before them if it ends at most `gap` bytes in front of them or
+        !! has them already.
         type(reading_t), intent(inout) :: r
         character(len=*), intent(in) :: file
         integer(int64), intent(in) :: place, length, gap
@@ -40,6 +41,10 @@ contains
         if (r%n > 0) then
             associate (last => r%range(r%n))
                 behind = place - last%first - last%length
+                if (behind + length == 0 .and. place >= last%first .and. last%file == file) then
+                    at = last%place + place - last%first
+                    return
+                end if
                 if (behind >= 0 .and. behind <= gap .and. last%file == file) then
                     at = last%place + place - last%first
                     last%length = place + length - last%first
