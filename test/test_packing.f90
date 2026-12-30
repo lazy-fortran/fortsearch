@@ -1,0 +1,229 @@
+program test_packing
+    !! Numbers, dictionaries, columns and sorted texts come back as they were,
+    !! and damaged bytes never lead outside of an array.
+    use iso_fortran_env, only: int8, int32, int64
+    use fortsearch_bytes, only: bytes_t, add_number, add_long, read_number, long_at
+    use fortsearch_columns
+    use fortsearch_dictionary
+    use fortsearch_hash, only: texts_t, texts_clear, number_of
+    use fortsearch_packing, only: pack_numbers, unpack_numbers, PACK_MAX
+    use fortsearch_sorting, only: sort_texts
+    use fortstd_test, only: test_suite_t, test_suite_init, test_assert, test_suite_summary, test_suite_exit
+    implicit none
+    type(test_suite_t) :: suite
+    type(texts_t) :: t
+    call test_suite_init(suite, 'packing')
+    call check_known_bytes()
+    call check_numbers()
+    call check_columns()
+    call check_dictionary()
+    call check_damage()
+    call test_suite_summary(suite)
+    call test_suite_exit(suite)
+
+contains
+
+    integer function random_below(n)
+        integer, intent(in) :: n
+        real :: x
+        call random_number(x)
+        random_below = min(int(x * n), n - 1)
+    end function random_below
+
+    subroutine check_known_bytes()
+        !! Worked out by hand from FORMAT.md.
+        type(bytes_t) :: a
+        integer(int32) :: values(PACK_MAX)
+        values = 1
+        values(:8) = [1, 2, 3, 0, 3, 2, 1, 200]
+        call pack_numbers(a, values, 32)
+        ! Width 2 and one large number. A column has 8 numbers in its word: with m = 4**2 + ... + 4**7 = 21840
+        ! these are m + 1 + 4*3, m + 2 + 4*2, m + 3 + 4*1 and m + 0 + 4*0, each less than 2**16.
+        call test_assert(suite, a%n == 20, 'length of 32 numbers')
+        call test_assert(suite, all(a%b(:18) == int([2, 1, 93, 85, 0, 0, 90, 85, 0, 0, 87, 85, 0, 0, 80, 85, 0, 0], int8)), &
+            'words of 32 numbers')
+        call test_assert(suite, all(a%b(19:20) == int([7, 50], int8)), 'large number: 200 = 50 * 4 + 0 at place 7')
+        a%n = 0
+        call add_number(a, 300_int64)
+        call test_assert(suite, a%n == 2 .and. a%b(1) == -84_int8 .and. a%b(2) == 2_int8, '300 in 7 bits a byte')
+    end subroutine check_known_bytes
+
+    subroutine check_numbers()
+        type(bytes_t) :: a
+        integer(int32) :: values(PACK_MAX), back(PACK_MAX)
+        integer(int64) :: place, number
+        integer :: round, n, k, width
+        logical :: ok, all_ok
+        all_ok = .true.
+        do round = 1, 20000
+            n = 1 + random_below(PACK_MAX)
+            width = random_below(32)
+            values = 0
+            do k = 1, n
+                values(k) = iand(random_below(65536) * 32768 + random_below(32768), shiftr(huge(0), 31 - width))
+                if (random_below(20) == 0) values(k) = random_below(huge(0))
+            end do
+            a%n = 0
+            call add_number(a, int(values(1), int64))
+            call pack_numbers(a, values, n)
+            place = 0
+            call read_number(a%b(:a%n), place, number)
+            call unpack_numbers(a%b(:a%n), place, back, n, ok)
+            all_ok = all_ok .and. ok .and. place == a%n .and. number == values(1) .and. all(back(:n) == values(:n))
+        end do
+        call test_assert(suite, all_ok, 'random numbers')
+        values = 0
+        a%n = 0
+        call pack_numbers(a, values, PACK_MAX)
+        call test_assert(suite, a%n == 2, 'zeros take no room')
+        a%n = 0
+        call add_long(a, -2_int64)
+        call add_long(a, huge(0_int64))
+        call test_assert(suite, long_at(a%b, 0_int64) == -2 .and. long_at(a%b, 8_int64) == huge(0_int64), '8 bytes')
+    end subroutine check_numbers
+
+    subroutine check_columns()
+        type(column_writer_t) :: w
+        type(column_t) :: c
+        type(bytes_t) :: a
+        integer(int64) :: values(1000), group(PACK_MAX), number, found, next, low, high, place
+        integer :: k, n
+        logical :: ok, all_ok
+        values(1) = 1000000000000_int64
+        do k = 2, size(values)
+            values(k) = values(k - 1) + 1 + random_below(merge(100000, 3, k < 500))
+        end do
+        do k = 1, size(values)
+            call column_add(w, values(k))
+        end do
+        call add_number(a, 1_int64)
+        call column_finish(w, a)
+        call column_open(a%b(:a%n), 1_int64, a%n, c, ok)
+        call test_assert(suite, ok .and. c%count == 1000 .and. c%groups == 8, 'column')
+        all_ok = .true.
+        do k = 0, 7
+            call column_group(a%b(:a%n), c, int(k, int64), group, ok)
+            n = min(PACK_MAX, 1000 - k * PACK_MAX)
+            all_ok = all_ok .and. ok .and. all(group(:n) == values(k * PACK_MAX + 1:k * PACK_MAX + n))
+            call column_range(a%b(:a%n), c, int(k, int64), low, high, place)
+            all_ok = all_ok .and. low == values(k * PACK_MAX + 1) .and. high == values(k * PACK_MAX + n)
+        end do
+        call test_assert(suite, all_ok, 'groups of a column')
+        all_ok = .true.
+        do k = 1, 1000
+            call column_last_not_above(a%b(:a%n), c, values(k), number, found, next)
+            all_ok = all_ok .and. number == k - 1 .and. found == values(k)
+            if (k < 1000) all_ok = all_ok .and. next == values(k + 1)
+            if (k == 1000) all_ok = all_ok .and. next == -1
+            if (k == 1) cycle
+            call column_last_not_above(a%b(:a%n), c, values(k) - 1, number, found, next)
+            all_ok = all_ok .and. number == k - 2 .and. next == values(k)
+        end do
+        call column_last_not_above(a%b(:a%n), c, 5_int64, number, found, next)
+        call test_assert(suite, all_ok .and. number == -1, 'search in a column')
+    end subroutine check_columns
+
+    subroutine make_texts(count)
+        integer, intent(in) :: count
+        character(len=30) :: text
+        integer(int32) :: number
+        integer :: k, j, n
+        logical :: is_new
+        call texts_clear(t)
+        do while (t%count < count)
+            n = 1 + random_below(merge(30, 6, random_below(2) == 0))
+            do j = 1, n
+                k = merge(97, 200, random_below(9) > 0)
+                text(j:j) = char(k + random_below(3))
+            end do
+            call number_of(t, text(:n), number, is_new)
+        end do
+    end subroutine make_texts
+
+    subroutine check_dictionary()
+        type(dictionary_writer_t) :: w
+        type(dictionary_t) :: d
+        type(entry_t) :: entry, step
+        type(bytes_t) :: a
+        integer(int32), allocatable :: order(:)
+        integer(int32) :: number
+        integer(int64) :: next
+        integer :: k
+        logical :: ok, all_ok, is_new
+        call make_texts(3000)
+        call sort_texts(t, order)
+        all_ok = .true.
+        do k = 2, size(order)
+            all_ok = all_ok .and. before(text(order(k - 1)), text(order(k)))
+        end do
+        call test_assert(suite, all_ok .and. size(order) == 3000, 'order of texts')
+        call number_of(t, text(order(77)), number, is_new)
+        call test_assert(suite, number == order(77) .and. .not. is_new, 'number of a known text')
+        do k = 1, size(order), 2
+            call dictionary_add(w, text(order(k)), 10_int64 * k)
+        end do
+        call dictionary_finish(w, 99999_int64, a)
+        call dictionary_open(a%b(:a%n), 0_int64, a%n, d, ok)
+        call test_assert(suite, ok .and. d%count == 1500, 'dictionary')
+        all_ok = .true.
+        do k = 1, size(order)
+            call dictionary_find(a%b(:a%n), d, text(order(k)), entry, next)
+            number = k - 1 + mod(k, 2)
+            all_ok = all_ok .and. entry%key(:entry%n) == text(order(number)) .and. entry%value == 10 * number
+            all_ok = all_ok .and. next == merge(10_int64 * (number + 2), 99999_int64, number + 2 <= size(order))
+            if (mod(k, 2) == 0) cycle
+            call dictionary_next(a%b(:a%n), d, step, ok)
+            all_ok = all_ok .and. ok .and. step%key(:step%n) == text(order(k)) .and. step%value == 10 * k
+        end do
+        call test_assert(suite, all_ok, 'entries of a dictionary')
+        call dictionary_next(a%b(:a%n), d, step, ok)
+        call dictionary_find(a%b(:a%n), d, '', entry, next)
+        call test_assert(suite, .not. ok .and. entry%number == 0 .and. next == 10, 'both ends of a dictionary')
+
+    end subroutine check_dictionary
+
+    function text(number) result(s)
+        integer(int32), intent(in) :: number
+        character(len=:), allocatable :: s
+        s = t%bytes(t%begin(number):t%begin(number + 1) - 1)
+    end function text
+
+    logical function before(a, b)
+        character(len=*), intent(in) :: a, b
+        integer :: k
+        do k = 1, min(len(a), len(b))
+            if (a(k:k) == b(k:k)) cycle
+            before = ichar(a(k:k)) < ichar(b(k:k))
+            return
+        end do
+        before = len(a) < len(b)
+    end function before
+
+    subroutine check_damage()
+        !! With bounds checked by the compiler this fails if a read leaves the bytes.
+        type(bytes_t) :: a
+        type(column_t) :: c
+        type(dictionary_t) :: d
+        type(entry_t) :: entry
+        integer(int32) :: values(PACK_MAX)
+        integer(int64) :: place, group(PACK_MAX), number, found, next
+        integer :: round, k
+        logical :: ok
+        do round = 1, 30000
+            a%n = 0
+            do k = 1, 1 + random_below(12)
+                call add_long(a, int(random_below(merge(40, huge(0), k < 5)), int64))
+            end do
+            place = random_below(int(a%n) + 1)
+            call unpack_numbers(a%b(:a%n), place, values, random_below(PACK_MAX + 1), ok)
+            call column_open(a%b(:a%n), 0_int64, a%n, c, ok)
+            if (ok) call column_group(a%b(:a%n), c, int(random_below(9), int64), group, ok)
+            call column_open(a%b(:a%n), 0_int64, a%n, c, ok)
+            if (ok) call column_last_not_above(a%b(:a%n), c, 5_int64, number, found, next)
+            call dictionary_open(a%b(:a%n), 0_int64, a%n, d, ok)
+            if (ok) call dictionary_find(a%b(:a%n), d, 'abc', entry, next)
+        end do
+        call test_assert(suite, .true., 'random bytes')
+    end subroutine check_damage
+
+end program test_packing
