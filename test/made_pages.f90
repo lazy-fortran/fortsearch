@@ -214,7 +214,7 @@ contains
         real(real64), parameter :: WEIGHT(FIELDS) = [5, 3, 1, 2], USUAL(FIELDS) = [8, 20, 600, 8]
         real(real64), parameter :: SHARE(FIELDS) = [0.5_real64, 0.5_real64, 0.75_real64, 0.5_real64]
         real(real64) :: idf, w
-        integer :: k, p, f, with_word, asked(13), n, lengths(256)
+        integer :: k, p, f, with_word, asked(13), n, n_here, lengths(256)
         n = 0
         do k = 1, task%n
             if (task%sign(k) == '-') cycle
@@ -237,10 +237,13 @@ contains
             end do
             idf = log(1 + (size(pages) - with_word + 0.5_real64) / (with_word + 0.5_real64))
             do p = 1, size(pages)
+                if (.not. has_word(pages(p), asked(k))) cycle
                 w = 0
                 do f = 1, FIELDS
                     associate (m => pages(p))
-                        w = w + WEIGHT(f) * down(FREQUENCY, count(m%word(:m%n(f), f) == asked(k))) / &
+                        n_here = count(m%word(:m%n(f), f) == asked(k))
+                        if (n_here == 0) cycle
+                        w = w + WEIGHT(f) * down(FREQUENCY, n_here) / &
                             (1 - SHARE(f) + SHARE(f) * down(lengths, m%n(f)) / USUAL(f))
                     end associate
                 end do
