@@ -53,6 +53,31 @@ subroutine read(self, ranges, bytes, status)
 
 One call is one round, so all its ranges should be asked for at once. Round one reads the blocks with the best pages of each word, about `eager_bytes` (2 MB unless given). Round two reads the texts of the hits and the blocks that can still matter, and a third round is needed if these change the hits. For a phrase a round reads the filters of the best 256 pages with all its words, about 184 bytes each, and further rounds the texts of those that may have it, 30 for 10 hits, then more, until enough have the phrase. After the filters of 16384 pages or 500 texts the search ends with `answer%is_complete = .false.`. The hits and scores do not depend on what is local. Memory for `most_bytes` (2 GB unless given) is the limit of a question, which gets the status `STD_ERR_BUSY` beyond it.
 
+### Files in a bucket
+
+`cached_reader_t` is a reader for index files that lie far away, with a limited part of them in a file on a local disk:
+
+```fortran
+type(cache_t), target :: cache                              ! one for all threads
+type(cached_reader_t) :: reader                             ! one for each
+call cache_open(cache, 'folder/blocks', most_bytes, status)
+call cache_add(cache, 'a', file_bytes)                      ! each index file
+reader%cache => cache
+reader%distant => bucket                                    ! an own block_reader_t
+call index_open(index, reader, 'a', file_bytes, status)
+call hot_ranges(index, ranges)
+call cache_pin(reader, ranges(k), status)                   ! each of them
+call search([index], question, reader, answer, status)
+call cache_close(cache, status)
+```
+
+- `distant%read` is called once for a round that misses something, with all ranges that are missing, in whole blocks of 4096 bytes. It should ask for them at the same time.
+- `hot_ranges` names the local part and, in a file without texts, the addresses of the pages. They take 53 of 708 bytes per page and spare each answer a round.
+- A block goes when it was not used since the last pass over all blocks. Pinned ones stay. They can take up to three quarters of the cache.
+- `cache_close` keeps what is there for the next `cache_open` with the same size. After a crash the cache starts empty.
+- A name always means the same bytes. `cache_remove` forgets it. A cache is for one program at a time.
+- Merging and walking read whole files and take the distant reader itself.
+
 `FORMAT.md` describes the file.
 
 ## Words
