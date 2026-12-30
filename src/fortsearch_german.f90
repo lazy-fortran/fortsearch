@@ -44,7 +44,9 @@ contains
         integer :: k, m
         k = 1
         do while (k + 2 <= n)
-            if (is_vowel(w(k:k)) .and. index('uy', w(k + 1:k + 1)) > 0 .and. is_vowel(w(k + 2:k + 2))) then
+            if (w(k + 1:k + 1) /= 'u' .and. w(k + 1:k + 1) /= 'y') then
+                k = k + 1
+            else if (is_vowel(w(k:k)) .and. is_vowel(w(k + 2:k + 2))) then
                 w(k + 1:k + 1) = merge('U', 'Y', w(k + 1:k + 1) == 'u')
                 k = k + 3
             else
@@ -60,7 +62,7 @@ contains
             if (from(k:k) == SHARP_S) then
                 w(m:m + 1) = 'ss'
                 m = m + 1
-            else if (k < n) then
+            else if (index('aouq', from(k:k)) > 0 .and. k < n) then
                 select case (from(k:k + 1))
                 case ('ae')
                     w(m:m) = A_UMLAUT

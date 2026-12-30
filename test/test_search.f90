@@ -43,6 +43,7 @@ contains
         call check_walk(indexes, store)
         call check_merged_removal()
         call check_hit()
+        call check_passages()
         call check_empty()
         call close_all(indexes)
         call close_all(one)
@@ -282,6 +283,37 @@ contains
         character(len=*), intent(in) :: text, part
         index_of = index(text, part)
     end function index_of
+
+    subroutine check_passages()
+        !! Marked words that are written in another way than the question, and
+        !! the place where the words stand together.
+        character(len=:), allocatable :: text
+        text = repeat('Ein Haus. ', 60)//repeat('Etwas anderes. ', 30)//'Das alte Haus am Fluss. '//repeat('Mehr davon. ', 60)
+        call check_marks(text, 'de', 'alte Haus', 'alte Haus')
+        call check_marks('Viele Häuser und Haeuser, auch Lagerhäusern.', 'de', 'Haus', 'Häuser Haeuser Lagerhäusern')
+        call check_marks('Send an e-mail, don''t call readMailFile.', 'en', 'email dont mail', 'e-mail don''t readMailFile')
+        call check_marks('東京都の天気 today', 'ja', '天気', '天気')
+        call check_marks('Mr. Müller, STRASSE 7', 'en', 'muller strasse', 'Müller STRASSE')
+    end subroutine check_passages
+
+    subroutine check_marks(text, language, words, marked)
+        use fortsearch_passages, only: passage_t, find_passage
+        use fortsearch_terms, only: language_number
+        character(len=*), intent(in) :: text, language, words, marked
+        type(question_t), allocatable :: question
+        type(passage_t) :: passage
+        character(len=:), allocatable :: found
+        integer :: k
+        allocate (question)
+        call question_parse(words//' lang:'//language, question)
+        call find_passage(text, language_number(language), question, question%term%weight, passage)
+        found = ''
+        do k = 1, passage%marks
+            found = found//' '//text(passage%mark(1, k):passage%mark(2, k))
+        end do
+        if (found /= ' '//marked) print '(4a)', words, ':', found, ' instead of '//marked
+        call test_assert(suite, found == ' '//marked, 'marks of '//words)
+    end subroutine check_marks
 
     subroutine check_empty()
         type(layered_t), allocatable, target :: s
