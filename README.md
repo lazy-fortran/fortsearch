@@ -25,7 +25,7 @@ print *, answer%hits(1)%score, answer%hits(1)%address, answer%hits(1)%passage
 
 - A file of an older version of the format is refused with a message and has to be built again.
 - `builder_bytes` tells the memory in use, so that a batch ends at a limit of the caller.
-- With `keep_texts=.false.` a file has no titles and texts, for a caller who has them in a store of his own. A hit then has its address, identity, language and time, and `hit_show(hit, question, answer%weight, title, text, finder)` adds title and passage with their marks. The `type(finder_t), allocatable :: finder` is the same for all hits of a question. The hits and scores are the same, except that some hits of a question with a phrase do not have it: all its words are there, and the filter lets about one pair of words in four pass that is not side by side. `hit_show` tells in `hit%has_phrases`, so ask for more hits than are needed.
+- With `keep_texts=.false.` a file has no titles and texts, for a caller who has them in a store of his own. A hit then has its address, identity, language and time, and `hit_show(hit, question, answer%weight, title, text, finder)` adds title and passage with their marks. The `type(finder_t), allocatable :: finder` is the same for all hits of a question. The hits and scores are the same, except that some hits of a question with a phrase do not have it: all its words are there, and the filter lets about one pair of words in four pass that is not side by side. `hit_show` tells in `hit%has_phrases`, so ask for more hits than are needed. The optional argument `gain` returns what closeness adds to the score (Ranking), from which the caller makes a better order.
 - `merge_indexes(indexes, reader, sink, status)` joins files. Pages marked by `index_remove` are left out. The list of removed pages is kept by the caller.
 - `walk_next(walk, index, reader, is_there, status)` gives address and identity of one page after the other, so that a caller without such a list finds the pages to be removed before a merge.
 - `index_open_bytes` takes the local part from memory, for example from a mapped file.
@@ -134,6 +134,18 @@ The fraction is rounded to one of 31 levels, each 12 % above the one below, from
 
 The pages of a frequent word are kept in layers by falling fraction ([Ding, Suel 2011](https://research.engineering.nyu.edu/~suel/papers/bmw.pdf), section 7.1), so that few blocks have the best ones.
 
+### Closeness
+
+The lists do not have the places of words, but `hit_show` has the text. Its `gain` is
+
+$$0.6 \sum_{i=1}^{m-1} \min(I_i, I_{i+1}) \frac{a_i}{a_i + 3/2} + 0.3\, \frac{h}{l} \sum_{i \in T} I_i, \qquad a_i = \sum_{d \le 8} \frac{1}{d^2},$$
+
+with the logarithm $I_i$ of the word $i$ above, of $m$ words without the excluded ones. $a_i$ is a sum over the pairs of an occurrence of word $i$ and one of word $i + 1$, in either order and $d$ words apart, in the title and in the first 40 000 bytes of the text. $T$ are the words of the question in the title, which has $l$ words, $h$ of them from the question.
+
+The sum of $1/d^2$ in the form of BM25 is from [Büttcher, Clarke, Lushman 2006](https://plg.uwaterloo.ca/~claclark/sigir2006_term_proximity.pdf). There each word has a sum over its neighbours of any kind among the words of the question, and its weight is at most 1. Here only words count that follow each other in the question. The second term is ours.
+
+A caller sorts the first hits by score and gain, 30 of them in the measurements below.
+
 ## Measurements
 
 402 512 pages of the web with 6.1 kB of text (median 2.1 kB), most of them English and German. One core of an Apple M3 Ultra, compared with version 1 of the format and with [Tantivy](https://github.com/quickwit-oss/tantivy) 0.25 with its usual tokenizer, stored fields and one segment.
@@ -190,15 +202,16 @@ Rounds and times are those of 101 million pages. Such a file has 643 bytes per p
 
 nDCG@10 for questions with rated pages, each set of pages in an index of its own. Tantivy without weights for fields, which gives it higher values here, and with its stemmer for the language.
 
-| Questions | pages | fortsearch | Tantivy | with stemmer |
-|---|---:|---:|---:|---:|
-| 300 [SciFact](https://huggingface.co/datasets/BeIR/scifact), English | 5 183 | 0.689 | 0.624 | 0.661 |
-| 799 [MIRACL](https://huggingface.co/datasets/mteb/MIRACLRetrievalHardNegatives), English | 178 768 | 0.334 | 0.319 | 0.329 |
-| 305 MIRACL, German | 71 277 | 0.204 | 0.183 | 0.210 |
-| 1500 [GermanQuAD](https://huggingface.co/datasets/mteb/germanquad-retrieval) | 474 | 0.955 | 0.883 | 0.920 |
-| 1500 [GerDaLIR](https://huggingface.co/datasets/mteb/GerDaLIRSmall), German case law | 9 969 | 0.480 | 0.587 | 0.586 |
+| Questions | pages | fortsearch | with closeness | Tantivy | with stemmer |
+|---|---:|---:|---:|---:|---:|
+| 300 [SciFact](https://huggingface.co/datasets/BeIR/scifact), English | 5 183 | 0.689 | 0.688 | 0.624 | 0.661 |
+| 799 [MIRACL](https://huggingface.co/datasets/mteb/MIRACLRetrievalHardNegatives), English | 178 768 | 0.334 | 0.366 | 0.319 | 0.329 |
+| 305 MIRACL, German | 71 277 | 0.204 | 0.252 | 0.183 | 0.210 |
+| 1500 [GermanQuAD](https://huggingface.co/datasets/mteb/germanquad-retrieval) | 474 | 0.955 | 0.955 | 0.883 | 0.920 |
+| 1500 [GerDaLIR](https://huggingface.co/datasets/mteb/GerDaLIRSmall), German case law | 9 969 | 0.480 | 0.494 | 0.587 | 0.586 |
+| 2400 texts of links to one of the pages of the web above, at most a quarter of them the begin of its title | 402 512 | 0.616 | 0.661 | | |
 
-[Thakur and others (2021)](https://arxiv.org/abs/2104.08663) give 0.665 for BM25 on SciFact. $k_1$ was chosen with these questions among 1.2, 2, 2.5 and 3, so the values are not those of an independent test. The questions of GerDaLIR have 93 words on average, of which a question here keeps the first 40. With questions of 40 words the values are 0.451, 0.475 and 0.469.
+[Thakur and others (2021)](https://arxiv.org/abs/2104.08663) give 0.665 for BM25 on SciFact. $k_1$ was chosen with these questions among 1.2, 2, 2.5 and 3, so the values are not those of an independent test. Nor are those with closeness, whose constants were chosen with all sets but GerDaLIR. With the first 20 hits instead of 30 in a new order, MIRACL gives 0.361 and 0.247 and the links 0.657, with 100 hits 0.373, 0.253 and 0.663. With 5000, 10 000 and 20 000 bytes of text instead of 40 000, GerDaLIR gives 0.480, 0.479 and 0.490, with all bytes 0.495, and the other sets differ by at most 0.001. The questions of GerDaLIR have 93 words on average, of which a question here keeps the first 40. With questions of 40 words the values are 0.451, 0.475 and 0.469.
 
 ## Limits
 

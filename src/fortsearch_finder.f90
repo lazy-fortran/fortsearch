@@ -35,6 +35,7 @@ module fortsearch_finder
         real(real32) :: weight(0:UNITS_MAX) = 0               ! of the units
         type(known_word_t) :: known(0:REMEMBERED - 1)
         integer :: n = 0
+        integer :: enough = 0                                 ! up to here all words stand together, or n
         type(found_word_t), allocatable :: found(:)
     end type finder_t
 
@@ -95,18 +96,21 @@ contains
         call finder_open(f, language, q, weight)
     end subroutine finder_keep
 
-    subroutine finder_run(f, q, text, first, last, until_complete)
-        !! The words of the question in text(first:last). With `until_complete`
-        !! only up to a place where all of them stand together.
+    subroutine finder_run(f, q, text, first, last, least)
+        !! The words of the question in text(first:last). With `least` only up
+        !! to a place where all of them stand together, but at least up to this byte.
         type(finder_t), intent(inout) :: f
         type(question_t), intent(in) :: q
         character(len=*), intent(in) :: text
         integer, intent(in) :: first, last
-        logical, intent(in) :: until_complete
-        integer :: k, begin, behind
+        integer, intent(in), optional :: least
+        integer :: k, begin, behind, until
+        logical :: is_open
         f%n = 0
+        is_open = present(least)
+        until = last
         k = first
-        do while (k <= last)
+        do while (k <= until)
             if (f%may_begin(ichar(text(k:k)), 1) == 0) then
                 k = k + 1
                 cycle
@@ -126,9 +130,16 @@ contains
                 behind = behind + 1
             end do
             call read_piece(f, q, text(begin:behind - 1), begin - 1)
-            if (until_complete .and. is_complete(f)) return
+            if (is_open) then
+                if (is_complete(f)) then
+                    is_open = .false.
+                    f%enough = f%n
+                    until = min(last, max(least, behind))
+                end if
+            end if
             k = behind + 1
         end do
+        if (is_open .or. .not. present(least)) f%enough = f%n
     end subroutine finder_run
 
     pure logical function may_be_here(f, text, k)
