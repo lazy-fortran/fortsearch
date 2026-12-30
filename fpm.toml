@@ -18,3 +18,8 @@ source-form = "free"
 [dependencies]
 fortstd = { git = "https://github.com/lazy-fortran/fortstd.git", rev = "640f0bf5f4be40c77bc652d66c2c860e62d9e101" }
 fortzip = { git = "https://github.com/lazy-fortran/fortzip.git", rev = "594f94881c50ec40ad56361951911e97b304f6cc" }
+
+[[executable]]
+name = "fortsearch"
+source-dir = "app"
+main = "fortsearch.f90"
