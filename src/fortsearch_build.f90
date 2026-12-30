@@ -9,7 +9,7 @@ module fortsearch_build
     use fortstd_status, only: status_t
     use fortsearch_bytes, only: bytes_t
     use fortsearch_chains
-    use fortsearch_hash, only: texts_t, texts_clear, number_of, text_of
+    use fortsearch_hash, only: texts_t, texts_clear, texts_memory, number_of, text_of
     use fortsearch_keys, only: KEY_BYTES, key_of, key_number
     use fortsearch_language, only: guess_language
     use fortsearch_layout, only: address_host, site_key, add_record
@@ -81,9 +81,11 @@ contains
     end subroutine builder_open
 
     pure integer(int64) function builder_bytes(b) result(n)
-        !! What the lists and filters take in memory so far.
+        !! What the lists, filters and tables of words take in memory so far. With
+        !! many rare words the tables take more than the rest.
         type(builder_t), intent(in) :: b
-        n = b%chains%used + b%filters%n + b%terms%count * (12_int64 + CHAIN_BYTES)
+        n = chains_memory(b%chains) + b%filters%n + texts_memory(b%terms) + texts_memory(b%words) + &
+            12 * int(b%words%count, int64) + 20 * int(b%used, int64) + 12 * size(b%count, kind=int64)
     end function builder_bytes
 
     subroutine builder_add(b, page)

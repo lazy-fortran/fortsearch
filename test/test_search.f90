@@ -46,10 +46,40 @@ contains
         call check_own_texts()
         call check_passages()
         call check_empty()
+        call check_memory()
         call close_all(indexes)
         call close_all(one)
         deallocate (pages, store, joined, other)
     end subroutine check_all
+
+    subroutine check_memory()
+        !! Words that come once cost memory too: a table of the words and one
+        !! of their terms, each with a place of 8 bytes and at least two
+        !! numbers of 8 bytes, the letters, a chain and three counts.
+        type(layered_t), allocatable :: s
+        type(builder_t), allocatable :: builder
+        type(page_t) :: page
+        character(len=12) :: word
+        integer(int64) :: before
+        integer :: p, k
+        integer, parameter :: LEAST = 2 * 24 + 12 + 24 + 12
+        allocate (s, builder)
+        call builder_open(builder, s%file(1))
+        page%address = 'https://a.example/'
+        page%title = ''
+        page%headings = ''
+        page%identity = 'x'
+        before = builder_bytes(builder)
+        do p = 1, 100
+            page%text = ''
+            do k = 1, 1000
+                write (word, '(a, i11.11)') 'w', 1000 * p + k
+                page%text = page%text//' '//word
+            end do
+            call builder_add(builder, page)
+        end do
+        call test_assert(suite, builder_bytes(builder) - before > 100000 * LEAST, 'the memory of rare words counts')
+    end subroutine check_memory
 
     subroutine close_all(index)
         type(index_t), allocatable, intent(inout) :: index(:)
