@@ -1,6 +1,6 @@
 module fortsearch_writer
     !! Writes an index file from its first to its last byte: pages with their
-    !! texts, then terms by rising key. What stays local comes last.
+    !! texts, then their pairs of words, then terms by rising key. What stays local comes last.
     use iso_fortran_env, only: int8, int32, int64
     use fortstd_status, only: status_t
     use fortzip_zstd, only: zstd_compress_into, zstd_bound, zstd_write_work_t
@@ -11,13 +11,14 @@ module fortsearch_writer
     use fortsearch_keys, only: KEY_BYTES
     use fortsearch_layout
     use fortsearch_lists, only: list_writer_t, list_finish
+    use fortsearch_packing, only: PACK_MAX
     use fortsearch_short
     use fortsearch_sorting, only: sort_texts
     use fortsearch_storage, only: byte_sink_t
     implicit none
     private
     public :: writer_open, writer_site, writer_page, writer_text, writer_frame, writer_texts_done, &
-        writer_term, writer_finish
+        writer_pairs, writer_pairs_done, writer_term, writer_finish
 
     integer, parameter :: FRAME_BYTES = 16384         ! of texts, compressed together
     integer, parameter :: LEVEL = 3
@@ -33,7 +34,7 @@ module fortsearch_writer
         type(bytes_t), private :: held                 ! goes to the sink in large pieces
         type(bytes_t), private :: frame, table
         integer(int64), private :: framed = 0, frame_begin = 0      ! pages with a text, and those before the open frame
-        type(column_writer_t), private :: time, language, frame_first, frame_place
+        type(column_writer_t), private :: time, language, frame_first, frame_place, pair_level, pair_place
         type(dictionary_writer_t), private :: long, sparse
         type(short_t), private :: short                ! terms with few pages
         character(len=KEY_BYTES), private :: short_first = ''
@@ -132,12 +133,28 @@ contains
     end subroutine writer_frame
 
     subroutine writer_texts_done(w)
-        !! Behind the last text and before the first term.
+        !! Behind the last text and before the first pairs.
         type(index_writer_t), intent(inout) :: w
         call close_frame(w)
         call column_add(w%frame_place, w%written)
         call column_add(w%frame_first, w%framed)
     end subroutine writer_texts_done
+
+    subroutine writer_pairs(w, level, filter)
+        !! The pairs of the next page, by `pairs_filter`.
+        type(index_writer_t), intent(inout) :: w
+        integer, intent(in) :: level
+        integer(int8), intent(in), contiguous :: filter(:)
+        if (mod(w%pair_level%count, int(PACK_MAX, int64)) == 0) call column_add(w%pair_place, w%written)
+        call column_add(w%pair_level, int(level, int64))
+        call writer_put(w, filter)
+    end subroutine writer_pairs
+
+    subroutine writer_pairs_done(w)
+        !! Behind the last pairs and before the first term.
+        type(index_writer_t), intent(inout) :: w
+        call column_add(w%pair_place, w%written)
+    end subroutine writer_pairs_done
 
     ! --- terms ----------------------------------------------------------------
 
@@ -194,6 +211,10 @@ contains
         if (w%table%n > 0) call add_bytes(top, w%table%b(:w%table%n))
         places(SECTION_SPARSE) = top%n
         call dictionary_finish(w%sparse, huge(0_int64), top)
+        places(SECTION_PAIR_LEVEL) = top%n
+        call column_finish(w%pair_level, top)
+        places(SECTION_PAIR_PLACE) = top%n
+        call column_finish(w%pair_place, top)
         places(SECTIONS + 1) = top%n
         call add_long(top, w%pages)
         call add_long(top, first)

@@ -25,7 +25,7 @@ print *, answer%hits(1)%score, answer%hits(1)%address, answer%hits(1)%passage
 
 - A file of an older version of the format is refused with a message and has to be built again.
 - `builder_bytes` tells the memory in use, so that a batch ends at a limit of the caller.
-- With `keep_texts=.false.` a file has no titles and texts, for a caller who has them in a store of his own. A hit then has its address, identity, language and time, and `hit_show(hit, question, answer%weight, title, text)` adds title and passage with their marks. The hits and scores are the same, except that hits of a question with a phrase have all its words, and `hit_show` tells in `hit%has_phrases` whether they stand side by side.
+- With `keep_texts=.false.` a file has no titles and texts, for a caller who has them in a store of his own. A hit then has its address, identity, language and time, and `hit_show(hit, question, answer%weight, title, text)` adds title and passage with their marks. The hits and scores are the same, except that some hits of a question with a phrase do not have it: all its words are there, and the filter lets about one pair of words in four pass that is not side by side. `hit_show` tells in `hit%has_phrases`, so ask for more hits than are needed.
 - `merge_indexes(indexes, reader, sink, status)` joins files. Pages marked by `index_remove` are left out. The list of removed pages is kept by the caller.
 - `walk_next(walk, index, reader, is_there, status)` gives address and identity of one page after the other, so that a caller without such a list finds the pages to be removed before a merge.
 - `index_open_bytes` takes the local part from memory, for example from a mapped file.
@@ -51,7 +51,7 @@ subroutine read(self, ranges, bytes, status)
     ! ranges(k): file, first, length, place. The bytes go to bytes(place + 1:place + length)
 ```
 
-One call is one round, so all its ranges should be asked for at once. Round one reads the blocks with the best pages of each word, about `eager_bytes` (2 MB unless given). Round two reads the texts of the hits and the blocks that can still matter, and a third round is needed if these change the hits. For a phrase the texts of the best pages that have all its words are read, 30 for 10 hits, then four times as many in each further round until enough have the phrase. After 2000 texts the search ends with `answer%is_complete = .false.`. The hits and scores do not depend on what is local. Memory for `most_bytes` (2 GB unless given) is the limit of a question, which gets the status `STD_ERR_BUSY` beyond it.
+One call is one round, so all its ranges should be asked for at once. Round one reads the blocks with the best pages of each word, about `eager_bytes` (2 MB unless given). Round two reads the texts of the hits and the blocks that can still matter, and a third round is needed if these change the hits. For a phrase a round reads the filters of the best 256 pages with all its words, about 184 bytes each, and further rounds the texts of those that may have it, 30 for 10 hits, then more, until enough have the phrase. After the filters of 16384 pages or 500 texts the search ends with `answer%is_complete = .false.`. The hits and scores do not depend on what is local. Memory for `most_bytes` (2 GB unless given) is the limit of a question, which gets the status `STD_ERR_BUSY` beyond it.
 
 `FORMAT.md` describes the file.
 
@@ -99,15 +99,16 @@ The pages of a frequent word are kept in layers by falling fraction ([Ding, Suel
 
 | Bytes per page | version 1 | now | Tantivy |
 |---|---:|---:|---:|
-| local part | 29 | 16 | |
+| local part | 29 | 17 | |
 | lists of pages | 846 | 465 | 565 |
 | positions | 1098 | 0 | 1312 |
+| pairs of neighbouring words | 0 | 184 | |
 | names of words | in the lists | 0 | 202 |
 | addresses, without texts | | 36 | |
-| all without texts | 1973 | 517 | 2079 |
+| all without texts | 1973 | 702 | 2079 |
 | texts | 2064 | 2064 | 2900 |
 
-The caller's `identity` comes on top, since hashes cannot be compressed. Building without texts takes 84 s.
+The caller's `identity` comes on top, since hashes cannot be compressed. Building without texts takes 86 s.
 
 | 100 questions, best of 5, 10 hits | version 1 with passages | now with passages | now, pages only | Tantivy, pages only | read, mean |
 |---|---:|---:|---:|---:|---:|
@@ -119,16 +120,19 @@ The caller's `identity` comes on top, since hashes cannot be compressed. Buildin
 | two of the most frequent words | 2.1 / 3.1 | 1.0 / 1.6 | 0.43 / 0.87 | 0.95 / 1.6 | 0.32 |
 | `+a +b` | 1.2 / 1.7 | 0.97 / 1.5 | 0.27 / 0.48 | 0.12 / 0.38 | 0.16 |
 | five words of a sentence | 2.7 / 4.3 | 2.0 / 3.3 | 0.57 / 1.1 | 1.7 / 2.6 | 0.49 |
-| phrase of two words | 2.5 / 4.8 | 16 / 245 | 0.96 / 3.7 | 0.33 / 4.7 | 5.3 |
-| phrase of three words | 4.9 / 14 | 105 / 680 | 3.2 / 7.9 | 0.21 / 3.7 | 11 |
+| phrase of two words | 2.5 / 4.8 | 11 / 57 | 0.88 / 2.3 | 0.33 / 4.7 | 2.1 |
+| phrase of three words | 4.9 / 14 | 29 / 119 | 2.0 / 6.2 | 0.21 / 3.7 | 4.2 |
+| the same with 8 threads | | 20 / 39 | 1.7 / 3.7 | | 4.2 |
+| the same without texts in the file | | 2.5 / 3.1 | 1.0 / 1.6 | | 0.55 |
 
-All questions without a phrase took two rounds, phrases 2 to 6.
+All questions without a phrase took two rounds, phrases 3 without texts in the file and up to 11 with them.
 
 `fortsearch build`, `merge`, `sizes`, `ask` and `measure` are the program for this. `test/exhaustive.py` computes scores of all pages by the formula above, without code from here, and compares them with the output of `measure`.
 
 ## Limits
 
-- Phrases are looked for in the texts of the best pages with all their words. Phrases with frequent words that are seldom side by side take long, and after 2000 pages the search gives what it has found.
+- Phrases of frequent words that are seldom side by side take long, since the filter lets false pages pass and their texts have to be read. After 500 texts the search gives what it has found.
+- A page with 10 kB of text takes about 1.2 kB, of which the filter is 340 bytes.
 - A word is known by 48 bits of a hash. In a file with ten million words a question for a word that no page has finds another one once in 28 million times.
 - A file has at most $2^{31} - 2$ pages.
 - Words of other languages than English and German have no stems.

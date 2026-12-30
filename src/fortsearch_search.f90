@@ -8,14 +8,15 @@ module fortsearch_search
     !! scores found tell which other blocks can still matter. These come with
     !! the texts of the best pages so far in the second round, if there are
     !! any, and texts that are still missing in the third one. With a phrase
-    !! the texts of the best pages with all its words are looked at, in further
-    !! rounds until enough of them have it.
+    !! a further round reads which words are neighbours in the best pages with
+    !! all of them, and the next ones texts, until enough pages have it.
     use iso_fortran_env, only: int8, int32, int64, real32, real64
     use fortstd_status, only: status_t, status_fail, STD_ERR_ARGUMENT, STD_ERR_FORMAT
     use fortstd_system, only: time_steady
     use fortsearch_best
     use fortsearch_hits, only: hit_t, make_hit
     use fortsearch_index, only: index_t
+    use fortsearch_pairs, only: wanted_pairs_t, wanted_pairs
     use fortsearch_plan
     use fortsearch_question
     use fortsearch_ranking, only: rank_all
@@ -30,7 +31,8 @@ module fortsearch_search
     integer, parameter, public :: HITS_MAX = 1000
     integer(int64), parameter :: USUAL_BYTES = 2147483648_int64
     integer(int64), parameter :: USUAL_EAGER = 2097152
-    integer, parameter :: LOOKED_AT_MOST = 2000                ! pages whose texts are read for phrases
+    integer, parameter :: TEXTS_MOST = 500                     ! that are read for phrases
+    integer, parameter :: FILTERS_FIRST = 256, FILTERS_MOST = 16384       ! that are read for them in a round, and in all
     integer(int64), parameter :: LEAST_BYTES = 131072         ! of a further round
 
     type, public :: answer_t
@@ -120,7 +122,7 @@ contains
             bar = max(bar, best_bar(best))
             call plan_want(plan, indexes, bar, bytes, is_last)
             if (plan%reading%wanted == 0) exit
-            if (is_last) call want_texts(plan, indexes, best, texts, status)
+            if (is_last .and. plan%q%phrases == 0) call want_texts(plan, indexes, best%item(:best%n), texts, status)
             if (status%ok()) call fetch(plan%reading, reader, status)
             bytes = 4 * bytes
         end do
@@ -128,9 +130,9 @@ contains
     end subroutine find_pages
 
     subroutine find_with_phrases(plan, indexes, reader, most, texts, best, answer, status)
-        !! Looks at the texts of more pages than are wanted, until enough have
-        !! the phrases or there are no others. Phrases of frequent words
-        !! that are seldom side by side end after 2000 pages.
+        !! Of the best pages with all words of the phrases their filters tell
+        !! which ones may have the words side by side. The texts of these are
+        !! looked at, until enough have the phrases or there are no others.
         type(plan_t), intent(inout) :: plan
         type(index_t), intent(in), target :: indexes(:)
         class(block_reader_t), intent(inout) :: reader
@@ -140,28 +142,68 @@ contains
         type(answer_t), intent(inout) :: answer
         type(status_t), intent(out) :: status
         type(best_t) :: some
-        logical, allocatable :: meets(:)
-        integer :: seen, k
-        plan%most = 2 * most + 10
+        type(wanted_pairs_t) :: wanted
+        type(found_t), allocatable :: likely_ones(:)
+        logical, allocatable :: likely(:)
+        integer :: seen, looked_at
+        call wanted_pairs(plan%q, wanted)
         call best_open(best, most)
+        plan%most = 2 * most + 10
+        if (wanted%n > 0) plan%most = max(plan%most, FILTERS_FIRST)
         seen = 0
+        looked_at = 0
         do
             call find_pages(plan, indexes, reader, texts, some, answer, status)
-            if (status%ok()) call read_missing(plan, indexes, reader, some, texts, status)
             if (.not. status%ok()) return
-            call check_phrases(plan, indexes, some%item(seen + 1:some%n), texts, meets, status)
+            call best_sort(some)
+            call find_likely(plan, indexes, reader, wanted, some%item(seen + 1:some%n), likely, status)
             if (.not. status%ok()) return
-            do k = seen + 1, some%n
-                if (best%n == most) return
-                if (meets(k - seen)) call best_add(best, some%item(k))
-            end do
-            if (some%n < plan%most) return
-            answer%is_complete = plan%most < LOOKED_AT_MOST
-            if (.not. answer%is_complete) return
+            likely_ones = pack(some%item(seen + 1:some%n), likely)
+            call look_at(plan, indexes, reader, likely_ones, texts, looked_at, best, status)
+            if (.not. status%ok() .or. best%n == most) return
+            if (some%n < plan%most .or. plan%most == FILTERS_MOST .or. looked_at > TEXTS_MOST) then
+                answer%is_complete = some%n < plan%most .and. looked_at <= TEXTS_MOST
+                return
+            end if
             seen = some%n
-            plan%most = min(4 * plan%most, LOOKED_AT_MOST)
+            plan%most = min(4 * plan%most, FILTERS_MOST)
         end do
     end subroutine find_with_phrases
+
+    subroutine look_at(plan, indexes, reader, pages, texts, looked_at, best, status)
+        !! Adds the pages whose texts have the phrases to the best ones, until
+        !! there are enough. Each round reads more texts than the one before.
+        !! `looked_at` counts them, and is above TEXTS_MOST if some were left out.
+        type(plan_t), intent(inout) :: plan
+        type(index_t), intent(in), target :: indexes(:)
+        class(block_reader_t), intent(inout) :: reader
+        type(found_t), intent(in) :: pages(:)
+        type(read_texts_t), intent(inout) :: texts
+        integer, intent(inout) :: looked_at
+        type(best_t), intent(inout) :: best
+        type(status_t), intent(out) :: status
+        logical, allocatable :: meets(:)
+        integer :: first, last, before, k
+        last = 0
+        do while (last < size(pages))
+            first = last + 1
+            last = min(size(pages), last + min(max(2 * size(best%item) + 10, 3 * looked_at), TEXTS_MOST - looked_at))
+            if (last < first) then
+                looked_at = TEXTS_MOST + 1
+                return
+            end if
+            before = texts%n
+            call want_texts(plan, indexes, pages(first:last), texts, status)
+            if (status%ok()) call fetch(plan%reading, reader, status)
+            if (status%ok()) call check_phrases(plan, indexes, texts, before + 1, meets, status)
+            if (.not. status%ok()) return
+            looked_at = looked_at + last - first + 1
+            do k = first, last
+                if (meets(place_of(texts, pages(k)) - before)) call best_add(best, pages(k))
+                if (best%n == size(best%item)) return
+            end do
+        end do
+    end subroutine look_at
 
     subroutine read_missing(plan, indexes, reader, best, texts, status)
         !! The texts of the best pages that no round has read. Sorts the pages.
@@ -172,7 +214,7 @@ contains
         type(read_texts_t), intent(inout) :: texts
         type(status_t), intent(out) :: status
         call best_sort(best)
-        call want_texts(plan, indexes, best, texts, status)
+        call want_texts(plan, indexes, best%item(:best%n), texts, status)
         if (status%ok()) call fetch(plan%reading, reader, status)
     end subroutine read_missing
 

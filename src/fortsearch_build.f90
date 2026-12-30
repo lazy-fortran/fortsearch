@@ -10,16 +10,17 @@ module fortsearch_build
     use fortsearch_bytes, only: bytes_t
     use fortsearch_chains
     use fortsearch_hash, only: texts_t, texts_clear, number_of, text_of
-    use fortsearch_keys, only: KEY_BYTES, key_of
+    use fortsearch_keys, only: KEY_BYTES, key_of, key_number
     use fortsearch_language, only: guess_language
     use fortsearch_layout, only: address_host, site_key, add_record
     use fortsearch_lists, only: list_writer_t, list_clear, list_expect, list_add, class_of, CLASSES
+    use fortsearch_pairs, only: pairs_t, linked_t, pairs_clear, pairs_end, pairs_word, pairs_filter, filter_bytes
     use fortsearch_postings, only: add_posting, read_posting
     use fortsearch_scoring, only: field_gains, impact_level, FIELDS, TITLE, HEADING, BODY, ADDRESS
     use fortsearch_short, only: LONG_LIST
     use fortsearch_sorting, only: sort_texts
     use fortsearch_storage, only: byte_sink_t
-    use fortsearch_terms, only: terms_t, terms_of_word, language_number, OTHER_LANGUAGE
+    use fortsearch_terms, only: terms_t, terms_of_word, language_number, OTHER_LANGUAGE, WHOLE
     use fortsearch_words, only: words_t, word_t, next_word
     use fortsearch_writer
     implicit none
@@ -48,12 +49,15 @@ module fortsearch_build
         type(texts_t) :: words                           ! seen before, with their terms in `meaning`
         type(meaning_t), allocatable :: meaning(:)
         integer(int32), allocatable :: noted(:)
+        type(linked_t), allocatable :: linked(:)         ! for each of `noted`
         integer(int32) :: used = 0                       ! of `noted`
         type(chains_t) :: chains
         integer(int32), allocatable :: count(:), last(:)     ! by term: pages and the last of them
         integer(int32), allocatable :: slot(:)               ! by term, in the present page
         integer :: slots = 0
         integer(int32), allocatable :: slot_term(:), frequency(:, :)
+        type(pairs_t) :: pairs                               ! of the present page
+        type(bytes_t) :: filters                             ! of all pages
         type(bytes_t) :: scratch
         logical :: keeps_texts = .true.
     end type builder_t
@@ -71,15 +75,15 @@ contains
         call texts_clear(b%terms)
         call texts_clear(b%words)
         call chains_clear(b%chains)
-        allocate (b%meaning(1024), b%noted(4096))
+        allocate (b%meaning(1024), b%noted(4096), b%linked(4096))
         allocate (b%count(1024), b%last(1024), b%slot(1024), source=0_int32)
         allocate (b%slot_term(1024), b%frequency(FIELDS, 1024))
     end subroutine builder_open
 
     pure integer(int64) function builder_bytes(b) result(n)
-        !! What the lists take in memory so far.
+        !! What the lists and filters take in memory so far.
         type(builder_t), intent(in) :: b
-        n = b%chains%used + b%terms%count * (12_int64 + CHAIN_BYTES)
+        n = b%chains%used + b%filters%n + b%terms%count * (12_int64 + CHAIN_BYTES)
     end function builder_bytes
 
     subroutine builder_add(b, page)
@@ -91,11 +95,13 @@ contains
         language = language_number(page%language)
         if (language == OTHER_LANGUAGE .and. page%language == '') language = guess_language(page%text)
         b%slots = 0
+        call pairs_clear(b%pairs)
         call add_field(b, page%title, TITLE, language, lengths(TITLE))
         call add_field(b, page%headings, HEADING, language, lengths(HEADING))
         call add_field(b, page%text, BODY, language, lengths(BODY))
         call add_field(b, page%address, ADDRESS, language, lengths(ADDRESS))
         call close_page(b, int(b%file%pages, int32), lengths)
+        call pairs_filter(b%pairs, b%filters)
         call address_host(page%address, first, last)
         call site_key(page%address(first:last), key, n)
         call writer_site(b%file, key(:n), site)
@@ -110,7 +116,7 @@ contains
     end subroutine builder_add
 
     subroutine add_field(b, text, field, language, length)
-        !! Notes the terms of the text.
+        !! Notes the terms of the text and which ones are neighbours.
         type(builder_t), intent(inout) :: b
         character(len=*), intent(in) :: text
         integer, intent(in) :: field, language
@@ -120,6 +126,7 @@ contains
         type(meaning_t) :: meaning
         integer :: k
         length = 0
+        call pairs_end(b%pairs)
         do
             call next_word(text, words, word)
             if (word%n == 0) exit
@@ -127,6 +134,7 @@ contains
             do k = meaning%first, meaning%last
                 call note(b, b%noted(k), field)
             end do
+            call pairs_word(b%pairs, b%linked(meaning%first:meaning%last), int(meaning%places))
             length = length + meaning%places
         end do
     end subroutine add_field
@@ -167,12 +175,23 @@ contains
         do k = 1, terms%count
             call number_of(b%terms, key_of(terms%text(k) (:terms%n(k))), term, is_new)
             if (is_new) call new_term(b, term)
-            if (b%used == size(b%noted)) call double(b%noted)
+            if (b%used == size(b%noted)) call more_noted(b)
             b%used = b%used + 1
             b%noted(b%used) = term
+            b%linked(b%used) = linked_t(key_number(key_of(terms%text(k) (:terms%n(k)))), &
+                int(merge(-1, terms%place(k), terms%kind(k) == WHOLE), int8))
         end do
         meaning%last = b%used
     end subroutine add_meaning
+
+    subroutine more_noted(b)
+        type(builder_t), intent(inout) :: b
+        type(linked_t), allocatable :: grown(:)
+        call double(b%noted)
+        allocate (grown(size(b%noted)))
+        grown(:size(b%linked)) = b%linked
+        call move_alloc(grown, b%linked)
+    end subroutine more_noted
 
     subroutine double(a)
         integer(int32), allocatable, intent(inout) :: a(:)
@@ -242,13 +261,14 @@ contains
     end subroutine close_page
 
     subroutine builder_finish(b, status)
-        !! Writes the terms and what stays local.
+        !! Writes the pairs, the terms and what stays local.
         type(builder_t), intent(inout) :: b
         type(status_t), intent(out) :: status
         integer(int32), allocatable :: order(:)
         type(list_writer_t), allocatable :: list
         integer :: k
         call writer_texts_done(b%file)
+        call write_filters(b)
         allocate (list)
         call sort_texts(b%terms, order)
         do k = 1, size(order)
@@ -257,6 +277,20 @@ contains
         call writer_finish(b%file)
         status = b%file%status
     end subroutine builder_finish
+
+    subroutine write_filters(b)
+        type(builder_t), intent(inout) :: b
+        integer(int64) :: place, n
+        integer :: level
+        place = 0
+        do while (place < b%filters%n)
+            level = b%filters%b(place + 1)
+            n = filter_bytes(level)
+            call writer_pairs(b%file, level, b%filters%b(place + 2:place + 1 + n))
+            place = place + 1 + n
+        end do
+        call writer_pairs_done(b%file)
+    end subroutine write_filters
 
     subroutine write_list(b, term, list)
         type(builder_t), intent(inout) :: b

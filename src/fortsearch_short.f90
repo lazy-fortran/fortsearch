@@ -6,6 +6,7 @@ module fortsearch_short
     use fortsearch_bytes, only: bytes_t
     use fortsearch_keys, only: KEY_BYTES, key_number
     use fortsearch_packing, only: pack_numbers, unpack_numbers, PACK_MAX
+    use fortsearch_scoring, only: IMPACT_LEVELS
     implicit none
     private
     public :: short_add, short_write, short_read, short_place
@@ -130,6 +131,7 @@ contains
         if (.not. allocated(s%page)) allocate (s%page(FULL + LONG_LIST), s%impact(FULL + LONG_LIST))
         call unpack_all(b, place, s%page(:all_pages), ok)
         if (ok) call unpack_all(b, place, s%impact(:all_pages), ok)
+        ok = ok .and. all(s%impact(:all_pages) < IMPACT_LEVELS)
         if (.not. ok) return
         s%impact(:all_pages) = s%impact(:all_pages) + 1
         do t = 1, n

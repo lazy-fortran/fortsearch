@@ -3,7 +3,7 @@ program fortsearch_tool
     use iso_fortran_env, only: int64, real64, error_unit
     use fortsearch
     use fortsearch_dictionary, only: dictionary_next, entry_t
-    use fortsearch_index, only: index_frame
+    use fortsearch_index, only: index_frame, index_pairs
     use fortsearch_layout, only: length_of_block
     use fortstd_status, only: status_t
     use fortstd_system, only: time_steady
@@ -124,12 +124,12 @@ contains
     subroutine sizes()
         type(file_reader_t) :: reader
         type(index_t), allocatable :: indexes(:)
-        character(len=16), parameter :: NAMES(9) = [character(len=16) :: 'time', 'language', &
+        character(len=16), parameter :: NAMES(11) = [character(len=16) :: 'time', 'language', &
             'site of a page', 'names of sites', 'first of frame', 'place of frame', 'long lists', 'tables of blocks', &
-            'short lists']
-        integer(int64) :: pages, top, blocks, texts, first, behind, place, length, short
+            'short lists', 'sizes of pairs', 'places of pairs']
+        integer(int64) :: pages, top, blocks, texts, pairs, first, behind, place, length, short
         logical :: ok
-        integer :: k
+        integer :: k, level
         call open_files(2, reader, indexes)
         pages = max(1_int64, sum(indexes%pages))
         blocks = sum(indexes%blocks_bytes)
@@ -142,14 +142,19 @@ contains
         print '(a, t20, i14, f10.3, a)', 'local part', top, real(top, real64) / pages, ' bytes per page'
         print '(a, t20, i14, f10.3, a)', 'blocks', blocks, real(blocks, real64) / pages, ' bytes per page'
         texts = 0
+        pairs = 0
         do k = 1, size(indexes)
             call index_frame(indexes(k), indexes(k)%pages - 1, place, length, first, behind, ok)
             if (ok) texts = texts + place + length
+            if (ok) pairs = pairs - place - length
+            call index_pairs(indexes(k), indexes(k)%pages - 1, place, length, level, ok)
+            if (ok) pairs = pairs + place + length
         end do
         print '(a, t20, i14, f10.3, a)', '  texts', texts, real(texts, real64) / pages, ' bytes per page'
+        print '(a, t20, i14, f10.3, a)', '  pairs', pairs, real(pairs, real64) / pages, ' bytes per page'
         short = short_bytes(indexes)
-        print '(a, t20, i14, f10.3, a)', '  long lists', blocks - texts - short, real(blocks - texts - short, real64) / pages, &
-            ' bytes per page'
+        print '(a, t20, i14, f10.3, a)', '  long lists', blocks - texts - pairs - short, &
+            real(blocks - texts - pairs - short, real64) / pages, ' bytes per page'
         print '(a, t20, i14, f10.3, a)', '  short lists', short, real(short, real64) / pages, ' bytes per page'
         print '(a, t20, i14)', 'pages', sum(indexes%pages)
         print '(a, t20, i14)', 'long lists', sum(indexes%long%count)

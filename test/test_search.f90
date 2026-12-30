@@ -224,6 +224,10 @@ contains
             built(1)%long%count > 0, 'same long lists')
         n = built(1)%section(3)
         call test_assert(suite, all(merged(1)%top(:n) == built(1)%top(:n)), 'same times and languages')
+        associate (a => merged(1), b => built(1))
+            call test_assert(suite, all(a%top(a%section(10) + 1:a%section(11)) == b%top(b%section(10) + 1:b%section(11))), &
+                'same filters')
+        end associate
         call check_walk(merged, joined)
         call check_answers('merged file without removed pages', joined, merged, [1, size(pages) + 1], 20)
         call close_all(merged)

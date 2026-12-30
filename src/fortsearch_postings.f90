@@ -7,6 +7,7 @@ module fortsearch_postings
     use iso_fortran_env, only: int8, int32, int64
     use fortsearch_bytes, only: bytes_t, add_byte, add_number, read_number
     use fortsearch_packing, only: pack_numbers, unpack_numbers, PACK_MAX
+    use fortsearch_scoring, only: IMPACT_LEVELS
     implicit none
     private
     public :: write_pages, read_pages, add_posting, read_posting
@@ -67,7 +68,7 @@ contains
         place = place + 1
         call unpack_numbers(b, place, postings%impact, n, ok)
         if (.not. ok) return
-        ok = all(postings%impact(:n) < best)                ! they are not negative
+        ok = best <= IMPACT_LEVELS .and. all(postings%impact(:n) < best)        ! they are not negative
         postings%impact(:n) = best - postings%impact(:n)
         if (ok) postings%n = n
     end subroutine read_pages

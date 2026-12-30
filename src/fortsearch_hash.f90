@@ -3,7 +3,7 @@ module fortsearch_hash
     use iso_fortran_env, only: int32, int64
     implicit none
     private
-    public :: number_of, text_of, texts_clear, hash_of
+    public :: number_of, text_of, texts_clear, hash_of, mixed
 
     type, public :: texts_t
         !! `begin(k)` is where text k starts, and `begin(k + 1)` lies behind it.
@@ -13,7 +13,7 @@ module fortsearch_hash
         integer(int32) :: count = 0
     end type texts_t
 
-    integer(int64), parameter :: LOW = 4294967295_int64
+    integer(int64), parameter, public :: LOW = 4294967295_int64
     integer(int64), parameter :: FACTOR = 2097192037_int64            ! a prime below 2**31, so that no product overflows
 
 contains

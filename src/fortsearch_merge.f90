@@ -10,7 +10,7 @@ module fortsearch_merge
     use fortsearch_columns, only: column_t, column_group
     use fortsearch_cursor
     use fortsearch_dictionary, only: dictionary_next, entry_t
-    use fortsearch_index, only: index_t, index_frame, is_removed
+    use fortsearch_index, only: index_t, index_frame, index_pairs, is_removed
     use fortsearch_lists, only: list_writer_t, list_clear, list_expect, list_add
     use fortsearch_packing, only: PACK_MAX
     use fortsearch_postings, only: postings_t
@@ -55,6 +55,11 @@ contains
             if (.not. status%ok()) return
         end do
         call writer_texts_done(out%file)
+        do f = 1, size(indexes)
+            call merge_pairs(indexes(f), reader, out, status)
+            if (.not. status%ok()) return
+        end do
+        call writer_pairs_done(out%file)
         call merge_terms(indexes, input, reader, out, status)
         if (.not. status%ok()) return
         call writer_finish(out%file)
@@ -150,6 +155,25 @@ contains
         if (status%ok() .and. page < index%pages) &
             status = status_fail(STD_ERR_FORMAT, 'index file is damaged: '//trim(index%name))
     end subroutine merge_texts
+
+    subroutine merge_pairs(index, reader, out, status)
+        type(index_t), intent(in) :: index
+        class(block_reader_t), intent(inout) :: reader
+        type(output_t), intent(inout) :: out
+        type(status_t), intent(inout) :: status
+        type(window_t) :: window
+        integer(int64) :: page, place, length, at
+        integer :: level
+        logical :: ok
+        do page = 0, index%pages - 1
+            if (is_removed(index, page)) cycle
+            call index_pairs(index, page, place, length, level, ok)
+            if (.not. ok) status = status_fail(STD_ERR_FORMAT, 'index file is damaged: '//trim(index%name))
+            if (ok) call window_read(window, index, reader, place, length, at, status)
+            if (.not. status%ok()) return
+            call writer_pairs(out%file, level, window%bytes(at + 1:at + length))
+        end do
+    end subroutine merge_pairs
 
     pure logical function any_removed(index, first, behind)
         type(index_t), intent(in) :: index
