@@ -8,7 +8,7 @@ module damaged_files
     use made_pages
     implicit none
     private
-    public :: damaged_begin, damaged_open
+    public :: damaged_begin, damaged_open, damaged_ask
 
     integer(int8), allocatable :: good(:)
     integer(int64) :: place_of_local          ! the local part is hit in every second change
@@ -55,5 +55,26 @@ contains
         end do
         call index_open(index, s, '1', size(good, kind=int64), status)
     end subroutine damaged_open
+
+    subroutine damaged_ask(s, file, with_phrase, questions)
+        type(layered_t), intent(inout) :: s
+        type(index_t), intent(in) :: file(1)
+        logical, intent(in) :: with_phrase
+        integer, intent(in) :: questions
+        type(question_t), allocatable :: question
+        type(answer_t) :: answer
+        type(status_t) :: status
+        type(task_t) :: task
+        integer :: k
+        allocate (question)
+        do k = 1, questions
+            do
+                call make_task(task)
+                if (with_phrase .eqv. task%phrase_n > 0) exit
+            end do
+            call question_parse(task%text, question)
+            call search(file, question, s, answer, status)
+        end do
+    end subroutine damaged_ask
 
 end module damaged_files

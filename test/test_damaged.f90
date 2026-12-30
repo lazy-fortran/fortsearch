@@ -1,25 +1,22 @@
 program test_damaged
     !! Index files with changed bytes give a status or another answer, never a
     !! read outside of an array, which the checks of the compiler would find.
+    !! Phrases have a program of their own.
     use iso_fortran_env, only: int8
     use fortsearch
     use fortstd_status, only: status_t
     use fortstd_test, only: test_suite_t, test_suite_init, test_assert, test_suite_summary, test_suite_exit
     use damaged_files
     use layered_store
-    use made_pages
     implicit none
     type(test_suite_t) :: suite
     type(layered_t), allocatable, target :: s
     type(index_t) :: file(1)
-    type(question_t), allocatable :: question
-    type(answer_t) :: answer
     type(status_t) :: status
-    type(task_t) :: task
-    integer :: damaged = 150, opened = 0, round, k
+    integer :: damaged = 150, opened = 0, round
 
     call test_suite_init(suite, 'damaged')
-    allocate (s, question)
+    allocate (s)
     call damaged_begin(s, damaged, status)
     call index_open(file(1), s, '1', s%file(1)%n, status)
     call test_assert(suite, status%ok(), 'the file is good before')
@@ -31,11 +28,7 @@ program test_damaged
         call damaged_open(s, file(1), status)
         if (.not. status%ok()) cycle
         opened = opened + 1
-        do k = 1, 5
-            call make_task(task)
-            call question_parse(task%text, question)
-            call search(file, question, s, answer, status)
-        end do
+        call damaged_ask(s, file, with_phrase=.false., questions=4)
         call index_close(file(1))
     end do
     call test_assert(suite, opened > 0 .and. opened < damaged, 'some faults are found when a file is opened')
