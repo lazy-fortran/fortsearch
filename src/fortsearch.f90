@@ -3,10 +3,10 @@ module fortsearch
     !!
     !!     building    page_t, builder_t, builder_open, builder_add, builder_finish, merge_indexes
     !!     reading     index_t, index_open, index_open_bytes, index_close, index_remove, walk_t, walk_next
-    !!     asking      question_t, question_parse, search, answer_t, hit_t
+    !!     asking      question_t, question_parse, search, answer_t, hit_t, hit_show
     !!     storage     block_reader_t, byte_sink_t, range_t, and for files file_reader_t, file_sink_t
     use fortsearch_build, only: page_t, builder_t, builder_open, builder_add, builder_finish, builder_bytes
-    use fortsearch_hits, only: hit_t
+    use fortsearch_hits, only: hit_t, hit_show
     use fortsearch_index, only: index_t, index_open, index_open_bytes, index_close, index_remove
     use fortsearch_layout, only: FOOTER_BYTES
     use fortsearch_merge, only: merge_indexes

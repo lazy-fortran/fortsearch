@@ -43,6 +43,7 @@ contains
         call check_walk(indexes, store)
         call check_merged_removal()
         call check_hit()
+        call check_own_texts()
         call check_passages()
         call check_empty()
         call close_all(indexes)
@@ -242,13 +243,14 @@ contains
         allocate (s%file(1))
         call builder_open(builder, s%file(1))
         page%address = 'https://www.example.org/reports/ice'
-        page%title = 'Reports'
+        page%title = 'Ice and Glaciers'
         page%headings = ''
         page%text = repeat('Nothing of interest. ', 40)//'Many glaciers of the Alps are melting faster. '//repeat('The end. ', 40)
         page%identity = 'abc123'
         page%time = 1767225661_int64
         call builder_add(builder, page)
         page%address = 'https://beispiel.at/'
+        page%title = 'Berichte'
         page%text = 'Die Donaudampfschifffahrt ist nicht nur auf der Donau und in der Stadt bekannt.'
         call builder_add(builder, page)
         call builder_finish(builder, status)
@@ -261,6 +263,7 @@ contains
                 hit%time == 1767225661_int64 .and. hit%language == 'en', 'address, hash, time and language')
             call test_assert(suite, index_of(hit%passage, 'Many glaciers') == 1, 'passage begins with the sentence')
             call test_assert(suite, hit%marks == 2, 'two marks')
+            call test_assert(suite, hit%title_marks == 1 .and. all(hit%title_mark(:, 1) == [9, 16]), 'mark in the title')
             call test_assert(suite, hit%passage(hit%mark(1, 1):hit%mark(2, 1)) == 'glaciers' .and. &
                 hit%passage(hit%mark(1, 2):hit%mark(2, 2)) == 'melting', 'marked words')
         end associate
@@ -278,6 +281,41 @@ contains
         call test_assert(suite, status%code == STD_ERR_BUSY .and. size(answer%hits) == 0, 'limit of bytes')
         call close_all(index)
     end subroutine check_hit
+
+    subroutine check_own_texts()
+        !! A file without texts gives the same hits, once the caller brings the texts.
+        type(layered_t), allocatable, target :: s, full
+        type(builder_t), allocatable :: builder
+        type(index_t), allocatable :: index(:), full_index(:)
+        type(question_t), allocatable :: question
+        type(answer_t) :: whole, own
+        type(status_t) :: status
+        integer :: p, k
+        allocate (s, full, builder, question)
+        allocate (s%file(1))
+        call builder_open(builder, s%file(1), keep_texts=.false.)
+        do p = 1, size(pages)
+            call builder_add(builder, pages(p)%page)
+        end do
+        call builder_finish(builder, status)
+        call open_all(s, index)
+        call question_parse('k1a "k2a k3a"', question)
+        call search(index, question, s, own, status)
+        call test_assert(suite, status%ok() .and. size(own%hits) == HITS, 'hits without texts')
+        call test_assert(suite, all([(own%hits(k)%title//own%hits(k)%passage == '', k=1, HITS)]), 'no title and passage')
+        call build_files(full, [1, size(pages) + 1], full_index)
+        call search(full_index, question, full, whole, status)
+        do k = 1, HITS
+            associate (hit => own%hits(k), right => whole%hits(k))
+                call hit_show(hit, question, own%weight, pages(hit%page + 1)%page%title, pages(hit%page + 1)%page%text)
+                call test_assert(suite, hit%page == right%page .and. hit%title == right%title .and. &
+                    hit%passage == right%passage .and. hit%marks == right%marks .and. hit%marks > 0 .and. &
+                    all(hit%mark == right%mark) .and. all(hit%title_mark == right%title_mark), 'the same with own texts')
+            end associate
+        end do
+        call close_all(index)
+        call close_all(full_index)
+    end subroutine check_own_texts
 
     pure integer function index_of(text, part)
         character(len=*), intent(in) :: text, part

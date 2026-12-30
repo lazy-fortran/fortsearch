@@ -32,7 +32,7 @@ The texts come first, then the terms by rising name. Rare terms and common ones 
 | Field | Type |
 |---|---|
 | seconds since 1970, language (see below) | two numbers |
-| address, title, identity, text | each a number with the length, then the bytes |
+| address, title, identity, text | each a number with the length, then the bytes. Title and text are empty if the caller keeps them |
 
 **Block of rare terms**: terms on fewer than 128 pages. It is closed at 4 KiB. For each term: a byte with the count of bytes shared with the term before in the block, a byte with the count of the others, these bytes, the count of pages, the length of the record, the record. A record has for each page
 

@@ -7,7 +7,7 @@ use fortsearch
 type(builder_t) :: builder
 type(file_sink_t), target :: sink
 call sink%open('a.idx', status)
-call builder_open(builder, sink)
+call builder_open(builder, sink)           ! keep_texts=.false.: see below
 call builder_add(builder, page)            ! page_t: address, title, headings, text, identity, language, time
 call builder_finish(builder, status)       ! writes the file
 call sink%close(status)
@@ -24,6 +24,7 @@ print *, answer%hits(1)%score, answer%hits(1)%address, answer%hits(1)%passage
 ```
 
 - `builder_bytes` tells the memory in use, so that a batch ends at a limit of the caller.
+- With `keep_texts=.false.` a file has no titles and texts, for a caller who has them in a store of his own. A hit then has its address, identity, language and time, and `hit_show(hit, question, answer%weight, title, text)` adds title and passage with their marks. The hits and scores are the same.
 - `merge_indexes(indexes, reader, sink, status)` joins files. Pages marked by `index_remove` are left out. The list of removed pages is kept by the caller.
 - `walk_next(walk, index, reader, is_there, status)` gives address and identity of one page after the other, so that a caller without such a list finds the pages to be removed before a merge.
 - `index_open_bytes` takes the local part from memory, for example from a mapped file.
