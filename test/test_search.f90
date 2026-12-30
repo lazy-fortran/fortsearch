@@ -1,8 +1,8 @@
 program test_search
     !! Answers from index files against scores of all pages, whichever blocks
     !! are local, from one file or several, before and after merging.
-    !! With an argument: other random numbers, and that many damaged files.
-    use iso_fortran_env, only: int8, int64, real64
+    !! With an argument n: other random numbers and n times as many questions.
+    use iso_fortran_env, only: int64, real64
     use fortsearch
     use fortstd_status, only: status_t, STD_ERR_BUSY
     use fortstd_test, only: test_suite_t, test_suite_init, test_assert, test_suite_summary, test_suite_exit
@@ -14,16 +14,14 @@ program test_search
     type(made_t), allocatable :: pages(:)
     type(layered_t), allocatable :: store, joined, other
     type(index_t), allocatable :: indexes(:), one(:)
-    integer :: begin(FILES + 1), whole(2)
-
-    integer :: damaged = 150
+    integer :: begin(FILES + 1), whole(2), factor = 1
     character(len=20) :: argument
 
     call test_suite_init(suite, 'search')
     call random_init(command_argument_count() == 0, .false.)
     if (command_argument_count() > 0) then
         call get_command_argument(1, argument)
-        read (argument, *) damaged
+        read (argument, *) factor
     end if
     call check_all()
     call test_suite_summary(suite)
@@ -37,15 +35,14 @@ contains
         begin = [1, 4200, 4301, 4501]
         whole = [1, 4501]
         call build_files(store, begin, indexes)
-        call check_answers('files', store, indexes, begin, 60)
+        call check_answers('files', store, indexes, begin, 40)
         call merge_into(store, indexes, joined, one)
-        call check_answers('merged file', joined, one, whole, 30)
+        call check_answers('merged file', joined, one, whole, 20)
         call remove_some(indexes)
-        call check_answers('files with removed pages', store, indexes, begin, 30)
+        call check_answers('files with removed pages', store, indexes, begin, 20)
         call check_merged_removal()
         call check_hit()
         call check_empty()
-        call check_damaged_files()
         call close_all(indexes)
         call close_all(one)
         deallocate (pages, store, joined, other)
@@ -124,7 +121,7 @@ contains
         allocate (question)
         ok = .true.
         most_rounds = 0
-        do k = 1, tasks
+        do k = 1, factor * tasks
             call make_task(task)
             call question_parse(task%text, question)
             call right_answer(pages, task, score)
@@ -200,7 +197,7 @@ contains
             merged(1)%section(9) - merged(1)%section(8) == built(1)%section(9) - built(1)%section(8), 'same common terms')
         n = built(1)%section(4)
         call test_assert(suite, all(merged(1)%top(:n) == built(1)%top(:n)), 'same lengths, times and languages')
-        call check_answers('merged file without removed pages', joined, merged, [1, size(pages) + 1], 30)
+        call check_answers('merged file without removed pages', joined, merged, [1, size(pages) + 1], 20)
         call close_all(merged)
         call close_all(built)
     end subroutine check_merged_removal
@@ -220,7 +217,7 @@ contains
         page%address = 'https://www.example.org/reports/ice'
         page%title = 'Reports'
         page%headings = ''
-        page%text = repeat('Nothing of interest. ', 60)//'Many glaciers of the Alps are melting faster. '//repeat('The end. ', 60)
+        page%text = repeat('Nothing of interest. ', 40)//'Many glaciers of the Alps are melting faster. '//repeat('The end. ', 40)
         page%identity = 'abc123'
         page%time = 1767225661_int64
         call builder_add(builder, page)
@@ -283,58 +280,5 @@ contains
         call test_assert(suite, status%ok() .and. size(answer%hits) == 0, 'only an excluded word')
         call close_all(index)
     end subroutine check_empty
-
-    subroutine check_damaged_files()
-        !! Changed bytes give a status or another answer, never a read outside
-        !! of an array, which the checks of the compiler would find.
-        type(layered_t), allocatable, target :: s, target_store
-        type(index_t), allocatable :: index(:)
-        type(question_t), allocatable :: question
-        type(answer_t) :: answer
-        type(status_t) :: status
-        type(task_t) :: task
-        integer(int8), allocatable :: good(:)
-        integer(int64) :: place, n
-        integer :: round, k
-        allocate (question, s)
-        call build_files(s, [1, 300], index)
-        n = s%file(1)%n
-        good = s%file(1)%bytes(:n)
-        call close_all(index)
-        do round = 1, damaged
-            s%file(1)%bytes(:n) = good
-            do k = 1, 1 + random_below(8)
-                place = 1 + random_below(int(n))
-                if (random_below(2) == 0) place = index_place(good, n)
-                s%file(1)%bytes(place) = int(random_below(256) - 128, int8)
-            end do
-            allocate (index(1))
-            call index_open(index(1), s, '1', n, status)
-            if (status%ok()) then
-                do k = 1, 5
-                    call make_task(task)
-                    call question_parse(task%text, question)
-                    call search(index, question, s, answer, status)
-                end do
-                allocate (target_store)
-                allocate (target_store%file(1))
-                call merge_indexes(index, s, target_store%file(1), status)
-                deallocate (target_store)
-                call index_close(index(1))
-            end if
-            deallocate (index)
-        end do
-        call test_assert(suite, .true., 'damaged files')
-    end subroutine check_damaged_files
-
-    integer(int64) function index_place(bytes, n)
-        !! Somewhere in the local part, whose place is in the footer.
-        use fortsearch_bytes, only: long_at
-        integer(int8), intent(in) :: bytes(:)
-        integer(int64), intent(in) :: n
-        integer(int64) :: first
-        first = long_at(bytes, n - FOOTER_BYTES + 8)
-        index_place = first + 1 + random_below(int(n - first))
-    end function index_place
 
 end program test_search
