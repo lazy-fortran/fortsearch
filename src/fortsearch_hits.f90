@@ -3,7 +3,7 @@ module fortsearch_hits
     use iso_fortran_env, only: int8, int32, int64, real32, real64
     use fortzip_unzstd, only: zstd_decompress
     use fortzip_inflate, only: ZIP_OK
-    use fortsearch_bytes, only: read_number
+    use fortsearch_bytes, only: read_number, take_text
     use fortsearch_index, only: index_t, index_frame
     use fortsearch_layout, only: record_t, read_record
     use fortsearch_passages, only: passage_t, find_passage, MARKS_MAX
@@ -59,10 +59,10 @@ contains
         ok = status == ZIP_OK
         if (ok) call read_page(texts, hit%page - first, record, ok)
         if (.not. ok) return
-        call take(texts, record%address, hit%address)
-        call take(texts, record%title, hit%title)
-        call take(texts, record%identity, hit%identity)
-        call take(texts, record%body, body)
+        call take_text(texts, record%address, hit%address)
+        call take_text(texts, record%title, hit%title)
+        call take_text(texts, record%identity, hit%identity)
+        call take_text(texts, record%body, body)
         hit%time = record%time
         hit%language = language_name(int(record%language))
         call find_passage(body, int(record%language), q, weight, passage)
@@ -87,16 +87,5 @@ contains
             place = place + length
         end do
     end subroutine read_page
-
-    pure subroutine take(bytes, piece, text)
-        integer(int8), intent(in), contiguous :: bytes(:)
-        integer(int64), intent(in) :: piece(2)
-        character(len=:), allocatable, intent(out) :: text
-        integer(int64) :: k
-        allocate (character(len=piece(2) - piece(1)) :: text)
-        do k = 1, piece(2) - piece(1)
-            text(k:k) = char(iand(int(bytes(piece(1) + k)), 255))
-        end do
-    end subroutine take
 
 end module fortsearch_hits

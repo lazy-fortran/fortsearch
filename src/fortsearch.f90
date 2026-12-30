@@ -2,7 +2,7 @@ module fortsearch
     !! Full-text search. Everything that a program needs:
     !!
     !!     building    page_t, builder_t, builder_open, builder_add, builder_finish, merge_indexes
-    !!     reading     index_t, index_open, index_open_bytes, index_close, index_remove
+    !!     reading     index_t, index_open, index_open_bytes, index_close, index_remove, walk_t, walk_next
     !!     asking      question_t, question_parse, search, answer_t, hit_t
     !!     storage     block_reader_t, byte_sink_t, range_t, and for files file_reader_t, file_sink_t
     use fortsearch_build, only: page_t, builder_t, builder_open, builder_add, builder_finish, builder_bytes
@@ -12,6 +12,7 @@ module fortsearch
     use fortsearch_merge, only: merge_indexes
     use fortsearch_question, only: question_t, question_parse
     use fortsearch_search, only: answer_t, search, HITS_MAX
+    use fortsearch_walk, only: walk_t, walk_next
     use fortsearch_storage, only: block_reader_t, byte_sink_t, range_t, file_reader_t, file_sink_t, NAME_MAX
     implicit none
     public

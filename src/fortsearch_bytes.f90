@@ -5,7 +5,7 @@ module fortsearch_bytes
     implicit none
     private
     public :: add_byte, add_bytes, add_text, add_number, add_long, reserve
-    public :: read_number, long_at, put_text, text_equal
+    public :: read_number, long_at, put_text, take_text, text_equal
 
     type, public :: bytes_t
         integer(int8), allocatable :: b(:)
@@ -140,5 +140,16 @@ contains
         integer, intent(in) :: value
         byte = int(merge(value, value - 256, value < 128), int8)
     end function byte
+
+    pure subroutine take_text(bytes, piece, text)
+        integer(int8), intent(in), contiguous :: bytes(:)
+        integer(int64), intent(in) :: piece(2)
+        character(len=:), allocatable, intent(out) :: text
+        integer(int64) :: k
+        allocate (character(len=piece(2) - piece(1)) :: text)
+        do k = 1, piece(2) - piece(1)
+            text(k:k) = char(iand(int(bytes(piece(1) + k)), 255))
+        end do
+    end subroutine take_text
 
 end module fortsearch_bytes
