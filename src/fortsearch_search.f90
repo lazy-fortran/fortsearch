@@ -32,6 +32,7 @@ module fortsearch_search
 
     type, public :: answer_t
         type(hit_t), allocatable :: hits(:)
+        real(real32), allocatable :: weight(:)   ! of the terms of the question, for `hit_show`
         integer :: rounds = 0                    ! of reading
         integer :: requests = 0
         integer(int64) :: bytes = 0              ! that were read
@@ -89,6 +90,7 @@ contains
         if (status%ok()) call fetch(plan, reader, order, plan%first, status)
         if (status%ok()) call plan_exact(plan, indexes, status)
         if (.not. status%ok()) return
+        answer%weight = plan%factor
         ranking%plan => plan
         ranking%indexes => indexes
         call rank_all(ranking, best, answer%blocks, status)

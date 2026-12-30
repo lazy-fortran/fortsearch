@@ -6,13 +6,13 @@ module fortsearch_hits
     use fortsearch_bytes, only: read_number, take_text
     use fortsearch_index, only: index_t, index_frame
     use fortsearch_layout, only: record_t, read_record
-    use fortsearch_passages, only: passage_t, find_passage, MARKS_MAX
+    use fortsearch_passages, only: passage_t, find_passage, find_marks, MARKS_MAX
     use fortsearch_plan, only: order_t, want
     use fortsearch_question, only: question_t
-    use fortsearch_terms, only: language_name
+    use fortsearch_terms, only: language_name, language_number
     implicit none
     private
-    public :: want_text, make_hit, read_page
+    public :: want_text, make_hit, hit_show, read_page
 
     type, public :: hit_t
         integer :: file = 0                          ! number of the index file
@@ -21,8 +21,9 @@ module fortsearch_hits
         character(len=:), allocatable :: address, title, identity, passage
         character(len=2) :: language = ''
         integer(int64) :: time = 0                   ! seconds since 1970
-        integer :: marks = 0
+        integer :: marks = 0, title_marks = 0
         integer :: mark(2, MARKS_MAX) = 0            ! first and last byte in the passage of words of the question
+        integer :: title_mark(2, MARKS_MAX) = 0      ! and in the title
     end type hit_t
 
 contains
@@ -48,9 +49,8 @@ contains
         integer(int64), intent(in) :: at
         logical, intent(out) :: ok
         integer(int8), allocatable :: texts(:)
-        character(len=:), allocatable :: body
+        character(len=:), allocatable :: title, body
         type(record_t) :: record
-        type(passage_t) :: passage
         integer(int64) :: place, length, first, behind
         integer :: status
         call index_frame(index, int(hit%page, int64), place, length, first, behind, ok)
@@ -60,16 +60,33 @@ contains
         if (ok) call read_page(texts, hit%page - first, record, ok)
         if (.not. ok) return
         call take_text(texts, record%address, hit%address)
-        call take_text(texts, record%title, hit%title)
+        call take_text(texts, record%title, title)
         call take_text(texts, record%identity, hit%identity)
         call take_text(texts, record%body, body)
         hit%time = record%time
         hit%language = language_name(int(record%language))
-        call find_passage(body, int(record%language), q, weight, passage)
-        hit%passage = body(passage%first:passage%last)
+        call hit_show(hit, q, weight, title, body)
+    end subroutine make_hit
+
+    subroutine hit_show(hit, question, weight, title, text)
+        !! Title and passage of a hit with their marks, from the texts of the
+        !! page. `weight` is that of the answer.
+        type(hit_t), intent(inout) :: hit
+        type(question_t), intent(in) :: question
+        real(real32), intent(in) :: weight(:)
+        character(len=*), intent(in) :: title, text
+        type(passage_t) :: passage
+        integer :: language
+        language = language_number(hit%language)
+        hit%title = title
+        call find_marks(title, language, question, weight, passage)
+        hit%title_marks = passage%marks
+        hit%title_mark = passage%mark
+        call find_passage(text, language, question, weight, passage)
+        hit%passage = text(passage%first:passage%last)
         hit%marks = passage%marks
         hit%mark = passage%mark - passage%first + 1
-    end subroutine make_hit
+    end subroutine hit_show
 
     pure subroutine read_page(texts, number, record, ok)
         !! The record of page `number` of a frame, from 0.

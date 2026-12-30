@@ -52,13 +52,18 @@ module fortsearch_build
         integer(int32), allocatable :: slot_term(:), frequency(:, :), slot_begin(:)
         integer(int32), allocatable :: at_slot(:), at_position(:), sorted(:)
         type(bytes_t) :: scratch
+        logical :: keeps_texts = .true.
     end type builder_t
 
 contains
 
-    subroutine builder_open(b, sink)
+    subroutine builder_open(b, sink, keep_texts)
+        !! A file without texts has no titles and passages for the hits. The
+        !! caller has them in a store of his own and gives them to `hit_show`.
         type(builder_t), intent(out) :: b
         class(byte_sink_t), intent(in), target :: sink
+        logical, intent(in), optional :: keep_texts
+        if (present(keep_texts)) b%keeps_texts = keep_texts
         call writer_open(b%file, sink)
         call make_scorer(b%scorer)
         call texts_clear(b%terms)
@@ -102,7 +107,11 @@ contains
         end do
         call writer_page(b%file, lengths, max(page%time, 0_int64) / 60, language, site)
         b%scratch%n = 0
-        call add_record(b%scratch, page%address, page%title, page%identity, page%time, language, page%text)
+        if (b%keeps_texts) then
+            call add_record(b%scratch, page%address, page%title, page%identity, page%time, language, page%text)
+        else
+            call add_record(b%scratch, page%address, '', page%identity, page%time, language, '')
+        end if
         call writer_text(b%file, b%scratch%b(:b%scratch%n))
     end subroutine builder_add
 

@@ -8,7 +8,7 @@ module fortsearch_passages
     use fortsearch_words, only: words_t, word_t, next_word, JOINT
     implicit none
     private
-    public :: find_passage
+    public :: find_passage, find_marks
 
     integer, parameter, public :: MARKS_MAX = 24
     integer, parameter :: PASSAGE_WORDS = 45, LEAD_WORDS = 6
@@ -57,7 +57,7 @@ contains
         real(real32), intent(in) :: weight(:)
         type(passage_t), intent(out) :: passage
         type(finder_t), allocatable :: f
-        integer :: begin, k
+        integer :: begin
         allocate (f)
         call prepare(f, language, q, weight)
         call find_words(f, q, text, 1, len(text), .true.)
@@ -65,12 +65,35 @@ contains
         if (f%n > 0) call best_window(f, begin)
         call limit_passage(text, begin, passage)
         if (passage%last == 0 .or. f%n == 0) return
+        call mark_words(f, q, text, passage)
+    end subroutine find_passage
+
+    subroutine find_marks(text, language, q, weight, passage)
+        !! All words of the question in a short text, which is the passage.
+        character(len=*), intent(in) :: text
+        integer, intent(in) :: language
+        type(question_t), intent(in) :: q
+        real(real32), intent(in) :: weight(:)
+        type(passage_t), intent(out) :: passage
+        type(finder_t), allocatable :: f
+        allocate (f)
+        call prepare(f, language, q, weight)
+        passage%last = len(text)
+        call mark_words(f, q, text, passage)
+    end subroutine find_marks
+
+    subroutine mark_words(f, q, text, passage)
+        type(finder_t), intent(inout) :: f
+        type(question_t), intent(in) :: q
+        character(len=*), intent(in) :: text
+        type(passage_t), intent(inout) :: passage
+        integer :: k
         call find_words(f, q, text, passage%first, passage%last, .false.)
         passage%marks = min(f%n, MARKS_MAX)
         do k = 1, passage%marks
             passage%mark(:, k) = [f%found(k)%first, f%found(k)%last]
         end do
-    end subroutine find_passage
+    end subroutine mark_words
 
     pure subroutine prepare(f, language, q, weight)
         type(finder_t), intent(inout) :: f
