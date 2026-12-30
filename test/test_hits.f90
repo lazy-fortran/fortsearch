@@ -126,6 +126,7 @@ contains
         call check_marks('Viele Häuser und Haeuser, auch Lagerhäusern.', 'de', 'Haus', 'Häuser Haeuser Lagerhäusern')
         call check_marks('Send an e-mail, don''t call readMailFile.', 'en', 'email dont mail', 'e-mail don''t readMailFile')
         call check_marks('東京都の天気 today', 'ja', '天気', '天気')
+        call check_marks('東京都の天気予報 today', 'ja', '天気予報', '天気予報')
         call check_marks('Mr. Müller, STRASSE 7', 'en', 'muller strasse', 'Müller STRASSE')
     end subroutine check_passages
 
