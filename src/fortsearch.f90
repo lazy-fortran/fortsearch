@@ -14,7 +14,7 @@ module fortsearch
     use fortsearch_layout, only: FOOTER_BYTES
     use fortsearch_merge, only: merge_indexes
     use fortsearch_question, only: question_t, question_parse
-    use fortsearch_search, only: answer_t, search, HITS_MAX
+    use fortsearch_search, only: answer_t, search, HITS_MAX, USUAL_EAGER
     use fortsearch_walk, only: walk_t, walk_next
     use fortsearch_storage, only: block_reader_t, byte_sink_t, range_t, file_reader_t, file_sink_t, NAME_MAX
     implicit none
