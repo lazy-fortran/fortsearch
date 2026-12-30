@@ -134,7 +134,7 @@ contains
         allocate (check%meets(n), check%ok(n), check%opened(threads))
         check%plan => plan
         check%indexes => indexes
-        call parallel_do(check_page, n, threads, c_loc(check))
+        call parallel_do(check_page, n, threads, c_loc(check), uneven=.true.)
         if (.not. all(check%ok)) status = status_fail(STD_ERR_FORMAT, 'a block of an index file is damaged')
         call move_alloc(check%meets, meets)
     end subroutine check_phrases

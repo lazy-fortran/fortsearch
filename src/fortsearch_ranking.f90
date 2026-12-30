@@ -57,7 +57,7 @@ contains
         do k = 1, threads
             call best_open(r%work(k)%best, plan%most)
         end do
-        call parallel_do(rank_some, items, threads, c_loc(r))
+        call parallel_do(rank_some, items, threads, c_loc(r), uneven=.true.)
         call best_open(best, plan%most)
         do k = 1, threads
             if (.not. r%work(k)%ok) status = status_fail(STD_ERR_FORMAT, 'a block of an index file is damaged')
