@@ -5,16 +5,15 @@ module fortsearch_chains
     use fortsearch_bytes, only: bytes_t, reserve
     implicit none
     private
-    public :: chains_clear, chain_new, chain_add, chain_read
+    public :: chains_clear, chain_new, chain_add, chain_read, chains_memory
 
-    integer(int64), parameter, public :: CHAIN_BYTES = 16                    ! of memory beside the pieces
     integer, parameter :: UNIT = 8, FIRST_PIECE = 1, LARGEST_PIECE = 128     ! sizes in units
 
     type, public :: chains_t
         !! A piece begins with the number of the next one in 4 bytes and is
         !! counted in units of 8 bytes, so that 32 bits reach 16 GB.
         integer(int8), allocatable, private :: pool(:)
-        integer(int64) :: used = 0
+        integer(int64), private :: used = 0
         integer(int32), allocatable, private :: head(:), tail(:)
         integer(int32), allocatable, private :: filled(:), piece(:)           ! bytes and units of the last piece
     end type chains_t
@@ -26,6 +25,12 @@ contains
         c%used = 0
         if (.not. allocated(c%pool)) allocate (c%pool(65536), c%head(1024), c%tail(1024), c%filled(1024), c%piece(1024))
     end subroutine chains_clear
+
+    pure integer(int64) function chains_memory(c) result(n)
+        !! Bytes in use.
+        type(chains_t), intent(in) :: c
+        n = c%used + 16 * size(c%head, kind=int64)
+    end function chains_memory
 
     subroutine chain_new(c, number)
         !! Numbers follow each other from 1.

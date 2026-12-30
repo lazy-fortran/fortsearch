@@ -3,7 +3,7 @@ module fortsearch_hash
     use iso_fortran_env, only: int32, int64
     implicit none
     private
-    public :: number_of, text_of, texts_clear, hash_of, mixed
+    public :: number_of, text_of, texts_clear, texts_memory, hash_of, mixed
 
     type, public :: texts_t
         !! `begin(k)` is where text k starts, and `begin(k + 1)` lies behind it.
@@ -28,6 +28,12 @@ contains
         t%slot = 0
         t%begin(1) = 1
     end subroutine texts_clear
+
+    pure integer(int64) function texts_memory(t) result(n)
+        !! Bytes in use. The table of numbers is filled when it grows.
+        type(texts_t), intent(in) :: t
+        n = t%begin(t%count + 1) - 1 + 8 * int(t%count, int64) + 8 * size(t%slot, kind=int64)
+    end function texts_memory
 
     pure integer(int64) function hash_of(text) result(h)
         character(len=*), intent(in) :: text
