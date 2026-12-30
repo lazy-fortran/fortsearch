@@ -72,10 +72,10 @@ contains
         logical, intent(out) :: has
         integer :: k, first, last, begin
         has = .false.
-        call finder_run(rare, q, text, 1, len(text), .false.)
+        call finder_run(rare, q, text, 1, len(text))
         do k = 1, rare%n
             call surroundings(text, phrase%n - 1, rare%found(k)%first, rare%found(k)%last, first, last)
-            call finder_run(all_words, q, text, first, last, .false.)
+            call finder_run(all_words, q, text, first, last)
             call find_phrase(all_words, q, phrase, text, begin)
             has = begin > 0
             if (has) return

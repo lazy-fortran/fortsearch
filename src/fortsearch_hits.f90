@@ -4,6 +4,7 @@ module fortsearch_hits
     use fortzip_unzstd, only: zstd_decompress, zstd_read_work_t
     use fortzip_inflate, only: ZIP_OK
     use fortsearch_bytes, only: read_number, take_text
+    use fortsearch_closeness, only: closeness_t, closeness_gain
     use fortsearch_finder, only: finder_t
     use fortsearch_index, only: index_t, index_frame
     use fortsearch_layout, only: record_t, read_record
@@ -97,18 +98,21 @@ contains
         call add_texts(hit, q, weight, title, body, opened%finder)
     end subroutine make_hit
 
-    subroutine hit_show(hit, question, weight, title, text, finder)
+    subroutine hit_show(hit, question, weight, title, text, finder, gain)
         !! Title and passage of a hit with their marks, from the texts of the
         !! page. `weight` is that of the answer. If the page does not have the
         !! phrases of the question or has an excluded one, only `has_phrases`
         !! is set. `search` does not know this if the texts are not in the file.
         !! The `finder` is for all hits of one question, and spares work.
+        !! `gain` is what the score should get on top for words that stand close together, and for the title.
         type(hit_t), intent(inout) :: hit
         type(question_t), intent(in) :: question
         real(real32), intent(in) :: weight(:)
         character(len=*), intent(in) :: title, text
         type(finder_t), allocatable, intent(inout) :: finder
+        real(real64), intent(out), optional :: gain
         type(text_t) :: texts(PAGE_TEXTS)
+        if (present(gain)) gain = 0
         if (question%phrases > 0) then
             texts(1)%text = title
             texts(2)%text = ''
@@ -117,26 +121,30 @@ contains
             call meets_phrases(question, weight, texts, language_number(hit%language), hit%has_phrases)
             if (.not. hit%has_phrases) return
         end if
-        call add_texts(hit, question, weight, title, text, finder)
+        call add_texts(hit, question, weight, title, text, finder, gain)
     end subroutine hit_show
 
-    subroutine add_texts(hit, question, weight, title, text, finder)
+    subroutine add_texts(hit, question, weight, title, text, finder, gain)
         type(hit_t), intent(inout) :: hit
         type(question_t), intent(in) :: question
         real(real32), intent(in) :: weight(:)
         character(len=*), intent(in) :: title, text
         type(finder_t), allocatable, intent(inout) :: finder
+        real(real64), intent(out), optional :: gain
+        type(closeness_t), allocatable :: closeness          ! absent without `gain`
         type(passage_t) :: passage
         integer :: language
         language = language_number(hit%language)
+        if (present(gain)) allocate (closeness)
         hit%title = title
-        call find_marks(title, language, question, weight, finder, passage)
+        call find_marks(title, language, question, weight, finder, passage, closeness)
         hit%title_marks = passage%marks
         hit%title_mark = passage%mark
-        call find_passage(text, language, question, weight, finder, passage)
+        call find_passage(text, language, question, weight, finder, passage, closeness)
         hit%passage = text(passage%first:passage%last)
         hit%marks = passage%marks
         hit%mark = passage%mark - passage%first + 1
+        if (present(gain)) gain = closeness_gain(closeness)
     end subroutine add_texts
 
     subroutine page_meets(index, page, q, weight, bytes, at, opened, meets, ok)

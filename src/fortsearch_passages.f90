@@ -1,6 +1,7 @@
 module fortsearch_passages
     !! The part of a text that shows a phrase, or most words of the question.
     use iso_fortran_env, only: int64, real32
+    use fortsearch_closeness, only: closeness_t, closeness_begin, closeness_pairs, closeness_title, CLOSENESS_BYTES
     use fortsearch_finder
     use fortsearch_phrases, only: find_phrase
     use fortsearch_question
@@ -22,18 +23,25 @@ module fortsearch_passages
 
 contains
 
-    subroutine find_passage(text, language, q, weight, f, passage)
+    subroutine find_passage(text, language, q, weight, f, passage, closeness)
         !! `weight(t)` is that of term t of the question, and `f` belongs to the question.
+        !! `closeness` comes from `find_marks` in the title.
         character(len=*), intent(in) :: text
         integer, intent(in) :: language
         type(question_t), intent(in) :: q
         real(real32), intent(in) :: weight(:)
         type(finder_t), allocatable, intent(inout) :: f
         type(passage_t), intent(out) :: passage
+        type(closeness_t), intent(inout), optional :: closeness
         integer :: begin, k
         if (len(text) == 0) return
         call finder_keep(f, language, q, weight)
-        call finder_run(f, q, text, 1, len(text), q%phrases == 0)
+        if (q%phrases == 0) then
+            call finder_run(f, q, text, 1, len(text), merge(CLOSENESS_BYTES, 0, present(closeness)))
+        else
+            call finder_run(f, q, text, 1, len(text))
+        end if
+        if (present(closeness)) call closeness_pairs(closeness, f, text)
         begin = 0
         do k = 1, q%phrases
             if (begin == 0 .and. q%phrase(k)%role == REQUIRED_GROUP) call find_phrase(f, q, q%phrase(k), text, begin)
@@ -44,7 +52,7 @@ contains
         call mark_words(f, q, text, passage)
     end subroutine find_passage
 
-    subroutine find_marks(text, language, q, weight, f, passage)
+    subroutine find_marks(text, language, q, weight, f, passage, closeness)
         !! All words of the question in a short text, which is the passage.
         character(len=*), intent(in) :: text
         integer, intent(in) :: language
@@ -52,10 +60,13 @@ contains
         real(real32), intent(in) :: weight(:)
         type(finder_t), allocatable, intent(inout) :: f
         type(passage_t), intent(out) :: passage
-        if (len(text) == 0) return
+        type(closeness_t), intent(out), optional :: closeness
         call finder_keep(f, language, q, weight)
+        if (present(closeness)) call closeness_begin(closeness, f, q)
+        if (len(text) == 0) return
         passage%last = len(text)
         call mark_words(f, q, text, passage)
+        if (present(closeness)) call closeness_title(closeness, f, text)
     end subroutine find_marks
 
     subroutine mark_words(f, q, text, passage)
@@ -64,7 +75,7 @@ contains
         character(len=*), intent(in) :: text
         type(passage_t), intent(inout) :: passage
         integer :: k
-        call finder_run(f, q, text, passage%first, passage%last, .false.)
+        call finder_run(f, q, text, passage%first, passage%last)
         associate (n => passage%marks)
             n = 0
             do k = 1, f%n
@@ -90,11 +101,11 @@ contains
         integer :: k, j, u
         begin = 1
         highest = -1
-        do k = 1, f%n
+        do k = 1, f%enough
             seen = 0
             again = 0
             value = 0
-            do j = k, f%n
+            do j = k, f%enough
                 if (f%found(j)%last - f%found(k)%first >= PASSAGE_BYTES .and. j > k) exit
                 new = f%found(j)%units
                 do while (new /= 0)

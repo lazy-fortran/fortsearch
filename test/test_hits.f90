@@ -1,6 +1,6 @@
 program test_hits
     !! What a hit shows, files without texts or pages, and the memory of a builder.
-    use iso_fortran_env, only: int64
+    use iso_fortran_env, only: int64, real32, real64
     use fortsearch
     use fortsearch_index, only: index_frame
     use fortstd_status, only: status_t, STD_ERR_BUSY
@@ -14,6 +14,8 @@ program test_hits
     call check_hit()
     call check_own_texts()
     call check_passages()
+    call check_gains()
+    call check_same_passage()
     call check_empty()
     call check_memory()
     call checks_end()
@@ -141,6 +143,62 @@ contains
         call check_marks('東京都の天気予報 today', 'ja', '天気予報', '天気予報')
         call check_marks('Mr. Müller, STRASSE 7', 'en', 'muller strasse', 'Müller STRASSE')
     end subroutine check_passages
+
+    subroutine check_gains()
+        !! Calculated by hand with the weights 4, 3 and 2 of the words in
+        !! their order: 0.6 min(I_i, I_i+1) a / (a + 1.5) for each pair of
+        !! neighbours, and 0.3 of the weights in the title times its share of words.
+        call check_gain('ice core data', '', 'The ice core data.', 0.6_real64 * (3 + 2) / 2.5_real64)
+        call check_gain('ice core data', '', 'The ice and the core.', 0.6_real64 * 3 / 9 / (1 / 9.0_real64 + 1.5_real64))
+        call check_gain('ice core', '', 'Core of ice, and later ice core', &
+            0.6_real64 * 3 * 1.3525_real64 / 2.8525_real64)                     ! 1/4 + 1/25 + 1/16 + 1
+        call check_gain('ice core data', '', 'Ice data', 0.0_real64)
+        call check_gain('ice core', '', 'Ice a b c d e f g core', 0.6_real64 * 3 / 64 / (1 / 64.0_real64 + 1.5_real64))
+        call check_gain('ice core', '', 'Ice a b c d e f g h core', 0.0_real64)
+        call check_gain('ice core', '', repeat('word ', 7999)//'ice core', 0.6_real64 * 3 / 2.5_real64)
+        call check_gain('ice core', '', repeat('word ', 8000)//'ice core', 0.0_real64)
+        call check_gain('ice -snow core', '', 'ice core', 0.6_real64 * 2 / 2.5_real64)
+        call check_gain('ice', '', 'Ice and ice', 0.0_real64)
+        call check_gain('ice', 'Ice and Glaciers', '', 0.3_real64 * 4 / 3)
+        call check_gain('ice core data', 'The data of ice', '', 0.3_real64 * (4 + 2) * 2 / 4)
+        call check_gain('ice core', 'Ice core', 'ice core', 0.3_real64 * 7 + 0.6_real64 * 3 * 2 / 3.5_real64)
+        call check_gain('"ice core"', '', 'ice of a core', 0.0_real64)
+    end subroutine check_gains
+
+    subroutine check_gain(words, title, text, right)
+        character(len=*), intent(in) :: words, title, text
+        real(real64), intent(in) :: right
+        type(question_t), allocatable :: question
+        type(finder_t), allocatable :: finder
+        type(hit_t) :: hit
+        real(real64) :: gain
+        allocate (question)
+        call question_parse(words//' lang:en', question)
+        hit%language = 'en'
+        hit%address = ''
+        call hit_show(hit, question, 5 - real(question%term%unit, real32), title, text, finder, gain)
+        if (abs(gain - right) > 1.0e-12_real64) print '(3a, 2f12.8)', words, ' in ', text(:min(40, len(text))), gain, right
+        call test_assert(suite, abs(gain - right) <= 1.0e-12_real64, 'gain of '//words)
+    end subroutine check_gain
+
+    subroutine check_same_passage()
+        !! The passage does not depend on whether the gain is asked for, for
+        !! which more of the text is read.
+        type(question_t), allocatable :: question
+        type(finder_t), allocatable :: finder
+        type(hit_t) :: with, without
+        character(len=:), allocatable :: text
+        real(real64) :: gain
+        allocate (question)
+        text = 'Ice of a core. '//repeat('Nothing here. ', 60)//'Ice core, ice core. '//repeat('The end. ', 60)
+        call question_parse('ice core', question)
+        with%language = 'en'
+        without%language = 'en'
+        call hit_show(with, question, question%term%weight, 'Ice', text, finder, gain)
+        call hit_show(without, question, question%term%weight, 'Ice', text, finder)
+        call test_assert(suite, index_of(without%passage, 'Ice of a core.') == 1, 'the first place with all words')
+        call test_assert(suite, with%passage == without%passage .and. all(with%mark == without%mark), 'the same passage')
+    end subroutine check_same_passage
 
     subroutine check_marks(text, language, words, marked)
         use fortsearch_passages, only: passage_t, find_passage
