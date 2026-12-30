@@ -25,6 +25,7 @@ print *, answer%hits(1)%score, answer%hits(1)%address, answer%hits(1)%passage
 
 - `builder_bytes` tells the memory in use, so that a batch ends at a limit of the caller.
 - `merge_indexes(indexes, reader, sink, status)` joins files. Pages marked by `index_remove` are left out. The list of removed pages is kept by the caller.
+- `walk_next(walk, index, reader, is_there, status)` gives address and identity of one page after the other, so that a caller without such a list finds the pages to be removed before a merge.
 - `index_open_bytes` takes the local part from memory, for example from a mapped file.
 - Programs with threads are built with `-frecursive`. One `index_t` serves any number of searches at the same time, each with its own reader.
 

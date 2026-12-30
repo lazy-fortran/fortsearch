@@ -40,6 +40,7 @@ contains
         call check_answers('merged file', joined, one, whole, 20)
         call remove_some(indexes)
         call check_answers('files with removed pages', store, indexes, begin, 20)
+        call check_walk(indexes, store)
         call check_merged_removal()
         call check_hit()
         call check_empty()
@@ -176,6 +177,30 @@ contains
         end do
     end subroutine remove_some
 
+    subroutine check_walk(index, reader)
+        !! Every page of the files with its own address and identity, also those that were removed.
+        type(index_t), intent(in) :: index(:)
+        type(layered_t), intent(inout) :: reader
+        type(walk_t), allocatable :: walk
+        type(status_t) :: status
+        integer :: f, p, wrong
+        logical :: is_there
+        p = 0
+        wrong = 0
+        do f = 1, size(index)
+            if (allocated(walk)) deallocate (walk)
+            allocate (walk)
+            do
+                call walk_next(walk, index(f), reader, is_there, status)
+                if (.not. is_there) exit
+                p = p + 1
+                if (walk%address /= pages(p)%page%address .or. walk%identity /= pages(p)%page%identity) wrong = wrong + 1
+            end do
+            call test_assert(suite, status%ok() .and. walk%page == index(f)%pages, 'walk to the end')
+        end do
+        call test_assert(suite, p == size(pages) .and. wrong == 0, 'walk through all pages')
+    end subroutine check_walk
+
     subroutine check_merged_removal()
         !! Merging without the removed pages gives the file that a build without them gives.
         type(made_t), allocatable :: all_pages(:)
@@ -197,6 +222,7 @@ contains
             merged(1)%section(9) - merged(1)%section(8) == built(1)%section(9) - built(1)%section(8), 'same common terms')
         n = built(1)%section(4)
         call test_assert(suite, all(merged(1)%top(:n) == built(1)%top(:n)), 'same lengths, times and languages')
+        call check_walk(merged, joined)
         call check_answers('merged file without removed pages', joined, merged, [1, size(pages) + 1], 20)
         call close_all(merged)
         call close_all(built)
