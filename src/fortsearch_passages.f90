@@ -10,6 +10,7 @@ module fortsearch_passages
 
     integer, parameter, public :: MARKS_MAX = 24
     integer, parameter :: PASSAGE_WORDS = 45, LEAD_WORDS = 6
+    integer, parameter :: GERMAN = 26 * 3 + 4 + 1             ! language_number('de')
     real(real32), parameter :: AGAIN = 0.05_real32            ! what a word counts that is there already
 
     type, public :: passage_t
@@ -74,7 +75,7 @@ contains
             n = n + 1
             bytes(:, n) = [word%first, word%last]
             units(n) = 0
-            if (.not. may_have(word%text(:word%n), q)) cycle
+            if (.not. may_have(word%text(:word%n), language, q)) cycle
             call terms_of_word(word%text(:word%n), language, terms)
             do k = 1, terms%count
                 do t = 1, q%terms
@@ -85,18 +86,26 @@ contains
         end do
     end subroutine read_words
 
-    pure logical function may_have(word, q)
+    pure logical function may_have(word, language, q)
         !! Quick test: a term begins as the word or one of its parts does, if
-        !! these are plain letters.
+        !! these are plain letters. Stemming changes only the end.
         character(len=*), intent(in) :: word
+        integer, intent(in) :: language
         type(question_t), intent(in) :: q
-        integer :: t, k
+        integer :: t, k, l, n
         may_have = .true.
         do k = 1, len(word)
             if (iachar(word(k:k)) > 127) return
+            if (word(k:k) /= 'e' .or. k == 1 .or. language /= GERMAN) cycle
+            if (scan(word(k - 1:k - 1), 'aou') > 0) return         ! ae is written for ä
         end do
         do t = 1, q%terms
-            if (index(word, q%term(t)%text(:min(2, q%term(t)%n))) > 0) return
+            n = q%term(t)%n
+            l = merge(4, min(2, n), n >= 5)
+            do k = 1, len(word) - l + 1
+                if (word(k:k) /= q%term(t)%text(1:1)) cycle
+                if (word(k:k + l - 1) == q%term(t)%text(:l)) return
+            end do
         end do
         may_have = .false.
     end function may_have
