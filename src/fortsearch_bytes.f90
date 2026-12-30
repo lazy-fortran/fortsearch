@@ -5,7 +5,7 @@ module fortsearch_bytes
     implicit none
     private
     public :: add_byte, add_bytes, add_text, add_number, add_long, reserve
-    public :: read_number, long_at, put_text, take_text, text_equal
+    public :: read_number, long_at, put_text, take_text, text_equal, text_before
 
     type, public :: bytes_t
         integer(int8), allocatable :: b(:)
@@ -151,5 +151,18 @@ contains
             text(k:k) = char(iand(int(bytes(piece(1) + k)), 255))
         end do
     end subroutine take_text
+
+    pure logical function text_before(a, b)
+        !! By the bytes, and a text before all longer ones that begin with it.
+        !! Fortran would add spaces to the shorter one.
+        character(len=*), intent(in) :: a, b
+        integer :: k
+        do k = 1, min(len(a), len(b))
+            if (a(k:k) == b(k:k)) cycle
+            text_before = ichar(a(k:k)) < ichar(b(k:k))
+            return
+        end do
+        text_before = len(a) < len(b)
+    end function text_before
 
 end module fortsearch_bytes

@@ -7,6 +7,7 @@ module fortsearch_chains
     private
     public :: chains_clear, chain_new, chain_add, chain_read
 
+    integer(int64), parameter, public :: CHAIN_BYTES = 16                    ! of memory beside the pieces
     integer, parameter :: UNIT = 8, FIRST_PIECE = 1, LARGEST_PIECE = 128     ! sizes in units
 
     type, public :: chains_t

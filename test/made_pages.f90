@@ -152,19 +152,6 @@ contains
         end if
     end subroutine make_task
 
-    pure integer function down(levels, value)
-        integer, intent(in) :: levels(:), value
-        down = maxval(levels, mask=levels <= value)
-    end function down
-
-    pure function length_levels() result(levels)
-        integer :: levels(256), k
-        levels(1) = 0
-        do k = 2, 256
-            levels(k) = levels(k - 1) + max(1, levels(k - 1) / 15)
-        end do
-    end function length_levels
-
     pure logical function has_word(m, word)
         type(made_t), intent(in) :: m
         integer, intent(in) :: word
@@ -205,50 +192,49 @@ contains
             is_asked_for = has_phrase(m, task%phrase(:task%phrase_n)) .neqv. task%phrase_sign == '-'
     end function is_asked_for
 
+    pure real(real64) function impact_of(m, word)
+        !! One of 31 levels in equal steps of the logarithm from 0.03 to 1.
+        type(made_t), intent(in) :: m
+        integer, intent(in) :: word
+        real(real64), parameter :: WEIGHT(FIELDS) = [5, 3, 1, 2], USUAL(FIELDS) = [8, 20, 600, 8]
+        real(real64), parameter :: SHARE(FIELDS) = [0.5_real64, 0.5_real64, 0.75_real64, 0.5_real64]
+        real(real64) :: w, step
+        integer :: f
+        w = 0
+        do f = 1, FIELDS
+            w = w + WEIGHT(f) * count(m%word(:m%n(f), f) == word) / (1 - SHARE(f) + SHARE(f) * m%n(f) / USUAL(f))
+        end do
+        impact_of = 0
+        if (w == 0) return
+        step = -log(0.03_real64) / 30
+        impact_of = exp(step * nint(max(log(w / (1.2_real64 + w)), log(0.03_real64)) / step))
+    end function impact_of
+
     subroutine right_answer(pages, task, score)
-        !! The score of every page, 0 for those that are no answer.
+        !! The score of every page, 0 for those that are no answer. The words
+        !! of a phrase count as others, each once.
         type(made_t), intent(in) :: pages(:)
         type(task_t), intent(in) :: task
         real(real64), allocatable, intent(out) :: score(:)
-        integer, parameter :: FREQUENCY(16) = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 13, 17, 23, 32, 48, 80]
-        real(real64), parameter :: WEIGHT(FIELDS) = [5, 3, 1, 2], USUAL(FIELDS) = [8, 20, 600, 8]
-        real(real64), parameter :: SHARE(FIELDS) = [0.5_real64, 0.5_real64, 0.75_real64, 0.5_real64]
-        real(real64) :: idf, w
-        integer :: k, p, f, with_word, asked(13), n, n_here, lengths(256)
-        n = 0
-        do k = 1, task%n
-            if (task%sign(k) == '-') cycle
+        real(real64) :: impact(size(pages)), idf
+        integer :: k, p, with_it, asked(13), n
+        asked(:task%n) = task%word(:task%n)
+        n = count(task%sign(:task%n) /= '-')
+        asked(:n) = pack(task%word(:task%n), task%sign(:task%n) /= '-')
+        do k = 1, task%phrase_n
+            if (task%phrase_sign == '-') exit
+            if (any(task%phrase(:k - 1) == task%phrase(k))) cycle
             n = n + 1
-            asked(n) = task%word(k)
+            asked(n) = task%phrase(k)
         end do
-        if (task%phrase_sign /= '-') then
-            ! each word of a phrase is a required word of its own, once
-            do k = 1, task%phrase_n
-                n = n + 1
-                asked(n) = task%phrase(k)
-            end do
-        end if
-        lengths = length_levels()
         allocate (score(size(pages)), source=0.0_real64)
         do k = 1, n
-            with_word = 0
             do p = 1, size(pages)
-                if (has_word(pages(p), asked(k))) with_word = with_word + 1
+                impact(p) = impact_of(pages(p), asked(k))
             end do
-            idf = log(1 + (size(pages) - with_word + 0.5_real64) / (with_word + 0.5_real64))
-            do p = 1, size(pages)
-                if (.not. has_word(pages(p), asked(k))) cycle
-                w = 0
-                do f = 1, FIELDS
-                    associate (m => pages(p))
-                        n_here = count(m%word(:m%n(f), f) == asked(k))
-                        if (n_here == 0) cycle
-                        w = w + WEIGHT(f) * down(FREQUENCY, n_here) / &
-                            (1 - SHARE(f) + SHARE(f) * down(lengths, m%n(f)) / USUAL(f))
-                    end associate
-                end do
-                score(p) = score(p) + idf * w / (1.2_real64 + w)
-            end do
+            with_it = count(impact > 0)
+            idf = log(1 + (size(pages) - with_it + 0.5_real64) / (with_it + 0.5_real64))
+            score = score + idf * impact
         end do
         do p = 1, size(pages)
             if (score(p) > 0) then

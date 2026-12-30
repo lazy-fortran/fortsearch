@@ -2,7 +2,6 @@ program fortsearch_tool
     !! Builds, merges, describes and asks index files.
     use iso_fortran_env, only: int64, real64, error_unit
     use fortsearch
-    use fortsearch_bytes, only: read_number
     use fortsearch_dictionary, only: dictionary_next, entry_t
     use fortsearch_index, only: index_frame
     use fortsearch_layout, only: length_of_block
@@ -14,7 +13,9 @@ program fortsearch_tool
     call argument(1, command)
     select case (command)
     case ('build')
-        call build()
+        call build(.true.)
+    case ('build-lists')
+        call build(.false.)
     case ('merge')
         call merge_files()
     case ('sizes')
@@ -27,6 +28,7 @@ program fortsearch_tool
         print '(a)', 'usage: fortsearch COMMAND', &
             '  build INDEX PAGES...       one line for each page: address, title, headings, language,', &
             '                             seconds since 1970 and text, with tabs between', &
+            '  build-lists INDEX PAGES... without titles and texts', &
             '  merge INDEX INDEXES...', &
             '  sizes INDEXES...           bytes of the local part and of the blocks', &
             '  ask QUESTION INDEXES...    word +word -word "a phrase" site: lang: after: before:', &
@@ -51,7 +53,8 @@ contains
         stop 1
     end subroutine check
 
-    subroutine build()
+    subroutine build(keep_texts)
+        logical, intent(in) :: keep_texts
         type(file_sink_t), target :: sink
         type(builder_t), allocatable :: builder
         type(page_file_t) :: file
@@ -64,7 +67,7 @@ contains
         call sink%open(name, status)
         call check(status)
         allocate (builder)
-        call builder_open(builder, sink)
+        call builder_open(builder, sink, keep_texts)
         do k = 3, command_argument_count()
             call argument(k, name)
             call pages_open(file, name, status)
@@ -121,10 +124,10 @@ contains
     subroutine sizes()
         type(file_reader_t) :: reader
         type(index_t), allocatable :: indexes(:)
-        character(len=16), parameter :: NAMES(10) = [character(len=16) :: 'field lengths', 'time', 'language', &
-            'site of a page', 'names of sites', 'first of frame', 'place of frame', 'common terms', 'tables of blocks', &
-            'first rare terms']
-        integer(int64) :: pages, top, blocks, texts, first, behind, place, length, lists, rare
+        character(len=16), parameter :: NAMES(9) = [character(len=16) :: 'time', 'language', &
+            'site of a page', 'names of sites', 'first of frame', 'place of frame', 'long lists', 'tables of blocks', &
+            'short lists']
+        integer(int64) :: pages, top, blocks, texts, first, behind, place, length, short
         logical :: ok
         integer :: k
         call open_files(2, reader, indexes)
@@ -144,46 +147,32 @@ contains
             if (ok) texts = texts + place + length
         end do
         print '(a, t20, i14, f10.3, a)', '  texts', texts, real(texts, real64) / pages, ' bytes per page'
-        call list_bytes(indexes, lists, rare)
-        print '(a, t20, i14, f10.3, a)', '  lists of pages', lists, real(lists, real64) / pages, ' bytes per page'
-        print '(a, t20, i14, f10.3, a)', '  rare terms', rare, real(rare, real64) / pages, ' bytes per page'
-        print '(a, t20, i14, f10.3, a)', '  positions', blocks - texts - lists - rare, &
-            real(blocks - texts - lists - rare, real64) / pages, ' bytes per page'
+        short = short_bytes(indexes)
+        print '(a, t20, i14, f10.3, a)', '  long lists', blocks - texts - short, real(blocks - texts - short, real64) / pages, &
+            ' bytes per page'
+        print '(a, t20, i14, f10.3, a)', '  short lists', short, real(short, real64) / pages, ' bytes per page'
         print '(a, t20, i14)', 'pages', sum(indexes%pages)
-        print '(a, t20, i14)', 'common terms', sum(indexes%common%count)
-        print '(a, t20, i14)', 'blocks of rare', sum(indexes%sparse%count)
+        print '(a, t20, i14)', 'long lists', sum(indexes%long%count)
+        print '(a, t20, i14)', 'blocks of short', sum(indexes%sparse%count)
     end subroutine sizes
 
-    subroutine list_bytes(indexes, lists, rare)
-        !! Bytes of the lists of common terms without positions, and of the
-        !! blocks of rare terms with theirs.
+    integer(int64) function short_bytes(indexes) result(bytes)
+        !! Of the blocks with short lists.
         type(index_t), intent(in) :: indexes(:)
-        integer(int64), intent(out) :: lists, rare
-        type(entry_t), allocatable :: common, sparse
-        integer(int64) :: place, number
-        integer :: f, k
+        type(entry_t), allocatable :: entry
+        integer :: f
         logical :: found
-        lists = 0
-        rare = 0
+        bytes = 0
         do f = 1, size(indexes)
-            allocate (common, sparse)
+            if (allocated(entry)) deallocate (entry)
+            allocate (entry)
             do
-                call dictionary_next(indexes(f)%top, indexes(f)%common, common, found)
+                call dictionary_next(indexes(f)%top, indexes(f)%sparse, entry, found)
                 if (.not. found) exit
-                place = indexes(f)%tables + common%value
-                do k = 1, 3
-                    call read_number(indexes(f)%top, place, number)
-                end do
-                lists = lists + number
+                bytes = bytes + length_of_block(entry%value)
             end do
-            do
-                call dictionary_next(indexes(f)%top, indexes(f)%sparse, sparse, found)
-                if (.not. found) exit
-                rare = rare + length_of_block(sparse%value)
-            end do
-            deallocate (common, sparse)
         end do
-    end subroutine list_bytes
+    end function short_bytes
 
     subroutine ask()
         type(file_reader_t) :: reader
@@ -209,8 +198,9 @@ contains
     end subroutine ask
 
     subroutine measure()
-        !! For each question its fastest time in microseconds, what was read,
-        !! and the hits as address=score. EAGER in the environment sets eager_bytes.
+        !! For each question its fastest time in microseconds, that without
+        !! the texts of the hits, what was read, and the hits as address=score.
+        !! EAGER in the environment sets eager_bytes.
         type(file_reader_t) :: reader
         type(index_t), allocatable :: indexes(:)
         type(question_t), allocatable :: question
@@ -218,7 +208,7 @@ contains
         type(status_t) :: status
         character(len=:), allocatable :: name, digits
         character(len=1000) :: line
-        integer(int64) :: begin, best
+        integer(int64) :: begin, best, ranking
         integer :: unit, io, hits, repeat, k
         integer(int64) :: eager
         eager = 2097152
@@ -237,14 +227,16 @@ contains
             if (io /= 0) exit
             call question_parse(trim(line), question)
             best = huge(best)
+            ranking = huge(ranking)
             do k = 1, repeat
                 begin = time_steady()
                 call search(indexes, question, reader, answer, status, hits=hits, eager_bytes=eager)
                 call check(status)
                 best = min(best, time_steady() - begin)
+                ranking = min(ranking, answer%ranking_time)
             end do
-            write (*, '(a, 5(a, i0))', advance='no') trim(line), achar(9), best / 1000, achar(9), answer%rounds, achar(9), &
-                answer%requests, achar(9), answer%bytes, achar(9), answer%blocks
+            write (*, '(a, 6(a, i0))', advance='no') trim(line), achar(9), best / 1000, achar(9), ranking / 1000, &
+                achar(9), answer%rounds, achar(9), answer%requests, achar(9), answer%bytes, achar(9), answer%blocks
             do k = 1, size(answer%hits)
                 write (*, '(3a, f0.5)', advance='no') achar(9), answer%hits(k)%address, '=', answer%hits(k)%score
             end do

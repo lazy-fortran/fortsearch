@@ -4,22 +4,23 @@ module fortsearch_search
     !!     call question_parse('some words', question)
     !!     call search(indexes, question, reader, answer, status, hits=10)
     !!
-    !! It reads at most twice: first the lists of the words, with positions if
-    !! there are phrases, then the texts of the hits and what single pages
-    !! with rare words still need.
-    use iso_c_binding, only: c_ptr, c_loc, c_f_pointer
+    !! The first round reads the blocks with the best pages of each word. The
+    !! scores found tell which other blocks can still matter. These come with
+    !! the texts of the best pages so far in the second round, if there are
+    !! any, and texts that are still missing in the third one. With a phrase
+    !! the texts of the best pages with all its words are looked at, in further
+    !! rounds until enough of them have it.
     use iso_fortran_env, only: int8, int32, int64, real32, real64
-    use fortstd_parallel, only: parallel_do, parallel_threads, lock_t, lock_take, lock_give
     use fortstd_status, only: status_t, status_fail, STD_ERR_ARGUMENT, STD_ERR_FORMAT
+    use fortstd_system, only: time_steady
     use fortsearch_best
-    use fortsearch_hits, only: hit_t, want_text, make_hit
+    use fortsearch_hits, only: hit_t, want_text, make_hit, page_meets
     use fortsearch_index, only: index_t
     use fortsearch_plan
     use fortsearch_question
-    use fortsearch_rank
-    use fortsearch_scoring, only: make_scorer, SCORE_UNIT
-    use fortsearch_single, only: single_t, single_find, single_rank
-    use fortsearch_sources, only: CELL
+    use fortsearch_ranking, only: rank_all
+    use fortsearch_reading, only: fetch
+    use fortsearch_scoring, only: SCORE_UNIT
     use fortsearch_storage, only: block_reader_t
     implicit none
     private
@@ -27,8 +28,9 @@ module fortsearch_search
 
     integer, parameter, public :: HITS_MAX = 1000
     integer(int64), parameter :: USUAL_BYTES = 2147483648_int64
-    integer, parameter :: PIECE = 32 * WINDOW_CELLS            ! cells that a thread takes at once
-    integer(int64), parameter :: BYTES_FOR_THREAD = 400000     ! below it a further thread costs more than it saves
+    integer(int64), parameter :: USUAL_EAGER = 2097152
+    integer, parameter :: LOOKED_AT_MOST = 2000                ! pages whose texts are read for phrases
+    integer(int64), parameter :: LEAST_BYTES = 131072         ! of a further round
 
     type, public :: answer_t
         type(hit_t), allocatable :: hits(:)
@@ -37,30 +39,29 @@ module fortsearch_search
         integer :: requests = 0
         integer(int64) :: bytes = 0              ! that were read
         integer(int64) :: blocks = 0             ! of lists that were unpacked
+        logical :: is_complete = .true.          ! false if there may be more pages with the phrases
+        integer(int64) :: ranking_time = 0       ! nanoseconds until the pages were known, without their texts
     end type answer_t
 
-    type :: piece_t
-        integer :: file = 0, first = 0, last = 0
-    end type piece_t
+    type :: read_text_t
+        integer :: file = 0
+        integer(int32) :: page = 0
+        integer :: round = 0                     ! in which it was read
+        integer(int64) :: at = 0
+    end type read_text_t
 
-    type :: ranking_t
-        !! What the threads share.
-        type(plan_t), pointer :: plan => null()
-        type(index_t), pointer :: indexes(:) => null()
-        type(piece_t), allocatable :: piece(:)
-        type(work_t), allocatable :: work(:)
-        type(lock_t) :: lock
-        integer(int32) :: bar = 1                ! changed under the lock
-    end type ranking_t
+    type :: read_texts_t
+        integer :: n = 0
+        type(read_text_t), allocatable :: item(:)
+    end type read_texts_t
 
 contains
 
     subroutine search(indexes, question, reader, answer, status, hits, most_bytes, eager_bytes)
         !! A question whose words are so frequent that more than `most_bytes`
-        !! would be read gets the status STD_ERR_BUSY and no hits. Where rare
-        !! words are is not known before the first round. If all pages that
-        !! might have them need at most `eager_bytes` for their other words,
-        !! these are read at once, otherwise in the second round.
+        !! would be read gets the status STD_ERR_BUSY and no hits. The first
+        !! round reads about `eager_bytes` of the lists. More of them make a
+        !! further round less likely.
         type(index_t), intent(in), target :: indexes(:)
         type(question_t), intent(in) :: question
         class(block_reader_t), intent(inout) :: reader
@@ -69,139 +70,188 @@ contains
         integer, intent(in), optional :: hits
         integer(int64), intent(in), optional :: most_bytes, eager_bytes
         type(plan_t), allocatable, target :: plan
-        type(ranking_t), allocatable, target :: ranking
-        type(order_t) :: order
+        type(read_texts_t) :: texts
         type(best_t) :: best
-        integer(int64) :: limit
+        integer :: most
         allocate (answer%hits(0))
-        allocate (plan, ranking)
-        plan%q = question
-        if (present(hits)) plan%most = hits
-        if (plan%most < 1 .or. plan%most > HITS_MAX) then
+        allocate (plan)
+        most = 10
+        if (present(hits)) most = hits
+        if (most < 1 .or. most > HITS_MAX) then
             status = status_fail(STD_ERR_ARGUMENT, 'number of hits')
             return
         end if
-        limit = USUAL_BYTES
-        if (present(most_bytes)) limit = most_bytes
+        plan%q = question
+        plan%reading%most_bytes = USUAL_BYTES
+        if (present(most_bytes)) plan%reading%most_bytes = most_bytes
+        plan%eager_bytes = USUAL_EAGER
         if (present(eager_bytes)) plan%eager_bytes = eager_bytes
-        call make_scorer(plan%scorer)
         call plan_open(plan, indexes, status)
-        if (status%ok()) call plan_first(plan, indexes, order, limit, status)
-        if (status%ok()) call fetch(plan, reader, order, plan%first, status)
-        if (status%ok()) call plan_exact(plan, indexes, status)
         if (.not. status%ok()) return
+        if (question%phrases > 0) then
+            call find_with_phrases(plan, indexes, reader, most, texts, best, answer, status)
+        else
+            plan%most = most
+            call find_pages(plan, indexes, reader, texts, best, answer, status)
+        end if
+        if (status%ok()) call read_missing(plan, indexes, reader, best, texts, status)
+        if (status%ok()) call make_hits(plan, indexes, best, texts, answer, status)
         answer%weight = plan%factor
-        ranking%plan => plan
-        ranking%indexes => indexes
-        call rank_all(ranking, best, answer%blocks, status)
-        if (status%ok()) call finish(plan, indexes, reader, best, answer, status)
-        answer%rounds = plan%rounds
-        answer%requests = plan%requests
-        answer%bytes = plan%bytes
+        answer%rounds = plan%reading%rounds
+        answer%requests = plan%reading%requests
+        answer%bytes = plan%reading%bytes
     end subroutine search
 
-    subroutine rank_all(r, best, blocks, status)
-        !! The best pages of all files, in several threads if it is worth it.
-        type(ranking_t), intent(inout), target :: r
+    subroutine find_pages(plan, indexes, reader, texts, best, answer, status)
+        !! The best `plan%most` pages by the lists. A page with blocks that
+        !! were not read has at least the score that the others give. So the
+        !! worst of the best pages tells which other blocks can still matter.
+        type(plan_t), intent(inout) :: plan
+        type(index_t), intent(in), target :: indexes(:)
+        class(block_reader_t), intent(inout) :: reader
+        type(read_texts_t), intent(inout) :: texts
         type(best_t), intent(inout) :: best
-        integer(int64), intent(inout) :: blocks
+        type(answer_t), intent(inout) :: answer
         type(status_t), intent(out) :: status
-        integer :: f, c, k, j, n, threads
-        n = 0
-        do f = 1, size(r%indexes)
-            n = n + (r%plan%source(f)%cells + PIECE - 1) / PIECE
-        end do
-        allocate (r%piece(n))
-        n = 0
-        do f = 1, size(r%indexes)
-            do c = 0, r%plan%source(f)%cells - 1, PIECE
-                n = n + 1
-                r%piece(n) = piece_t(f, c, min(c + PIECE, r%plan%source(f)%cells) - 1)
-            end do
-        end do
-        r%bar = r%plan%threshold
-        threads = min(n, parallel_threads(r%plan%bytes, BYTES_FOR_THREAD))
-        threads = max(1, threads)
-        allocate (r%work(threads))
-        do k = 1, threads
-            call best_open(r%work(k)%best, r%plan%most)
-        end do
-        call parallel_do(rank_piece, int(n, int64), threads, c_loc(r))
-        call best_open(best, r%plan%most)
-        do k = 1, threads
-            if (.not. r%work(k)%ok) status = status_fail(STD_ERR_FORMAT, 'a block of an index file is damaged')
-            blocks = blocks + r%work(k)%blocks
-            do j = 1, r%work(k)%best%n
-                call best_add(best, r%work(k)%best%item(j))
-            end do
-        end do
-    end subroutine rank_all
-
-    recursive subroutine rank_piece(item, thread, context)
-        integer(int64), intent(in) :: item
-        integer, intent(in) :: thread
-        type(c_ptr), intent(in) :: context
-        type(ranking_t), pointer :: r
+        integer(int64) :: begin, bytes
         integer(int32) :: bar
-        integer :: c
-        call c_f_pointer(context, r)
-        associate (piece => r%piece(item), w => r%work(thread))
-            if (w%file /= piece%file) call rank_open(w, r%plan, piece%file)
-            do c = piece%first, piece%last, 4 * WINDOW_CELLS
-                call lock_take(r%lock)
-                r%bar = max(r%bar, best_bar(w%best))
-                bar = r%bar
-                call lock_give(r%lock)
-                call rank_cells(w, r%plan, r%indexes(piece%file), c, min(c + 4 * WINDOW_CELLS - 1, piece%last), bar)
-            end do
-        end associate
-    end subroutine rank_piece
+        logical :: is_last
+        begin = time_steady()
+        call plan_bounds(plan)
+        if (plan%reading%rounds == 0) then
+            call plan_want_first(plan, indexes)
+            call fetch(plan%reading, reader, status)
+            if (status%ok()) call plan_know(plan, indexes, status)
+        end if
+        bar = plan%threshold
+        bytes = max(plan%eager_bytes, LEAST_BYTES)
+        do
+            if (status%ok()) call rank_all(plan, indexes, bar, best, answer%blocks, status)
+            if (.not. status%ok()) return
+            bar = max(bar, best_bar(best))
+            call plan_want(plan, indexes, bar, bytes, is_last)
+            if (plan%reading%wanted == 0) exit
+            if (is_last) call want_texts(plan, indexes, best, texts, status)
+            if (status%ok()) call fetch(plan%reading, reader, status)
+            bytes = 4 * bytes
+        end do
+        answer%ranking_time = answer%ranking_time + time_steady() - begin
+    end subroutine find_pages
 
-    subroutine finish(plan, indexes, reader, best, answer, status)
-        !! The second round.
+    subroutine find_with_phrases(plan, indexes, reader, most, texts, best, answer, status)
+        !! Looks at the texts of more pages than are wanted, until enough have
+        !! the phrases or there are no others. Phrases of frequent words
+        !! that are seldom side by side end after 2000 pages.
+        type(plan_t), intent(inout) :: plan
+        type(index_t), intent(in), target :: indexes(:)
+        class(block_reader_t), intent(inout) :: reader
+        integer, intent(in) :: most
+        type(read_texts_t), intent(inout) :: texts
+        type(best_t), intent(inout) :: best
+        type(answer_t), intent(inout) :: answer
+        type(status_t), intent(out) :: status
+        type(best_t) :: some
+        integer :: seen, k, t
+        logical :: meets, ok
+        plan%most = 2 * most + 10
+        call best_open(best, most)
+        seen = 0
+        do
+            call find_pages(plan, indexes, reader, texts, some, answer, status)
+            if (status%ok()) call read_missing(plan, indexes, reader, some, texts, status)
+            if (.not. status%ok()) return
+            do k = seen + 1, some%n
+                if (best%n == most) return
+                t = place_of(texts, some%item(k))
+                associate (page => some%item(k), text => texts%item(t))
+                    call page_meets(indexes(page%file), page%page, plan%q, plan%reading%round(text%round)%bytes, text%at, &
+                        meets, ok)
+                    if (.not. ok) status = status_fail(STD_ERR_FORMAT, 'a block of an index file is damaged')
+                    if (.not. ok) return
+                    if (meets) call best_add(best, page)
+                end associate
+            end do
+            if (some%n < plan%most) return
+            answer%is_complete = plan%most < LOOKED_AT_MOST
+            if (.not. answer%is_complete) return
+            seen = some%n
+            plan%most = min(4 * plan%most, LOOKED_AT_MOST)
+        end do
+    end subroutine find_with_phrases
+
+    ! --- texts ------------------------------------------------------------------------
+
+    pure integer function place_of(texts, page) result(k)
+        !! Behind the last one if the text was not asked for.
+        type(read_texts_t), intent(in) :: texts
+        type(found_t), intent(in) :: page
+        do k = 1, texts%n
+            if (texts%item(k)%page == page%page .and. texts%item(k)%file == page%file) return
+        end do
+    end function place_of
+
+    subroutine want_texts(plan, indexes, best, texts, status)
+        type(plan_t), intent(inout) :: plan
+        type(index_t), intent(in) :: indexes(:)
+        type(best_t), intent(in) :: best
+        type(read_texts_t), intent(inout) :: texts
+        type(status_t), intent(out) :: status
+        type(read_text_t), allocatable :: grown(:)
+        integer(int64) :: at
+        integer :: k
+        logical :: ok
+        allocate (grown(texts%n + best%n))
+        if (texts%n > 0) grown(:texts%n) = texts%item(:texts%n)
+        call move_alloc(grown, texts%item)
+        do k = 1, best%n
+            associate (page => best%item(k))
+                if (place_of(texts, page) <= texts%n) cycle
+                call want_text(plan%reading, indexes(page%file), page%page, at, ok)
+                if (.not. ok) then
+                    status = status_fail(STD_ERR_FORMAT, 'index file is damaged: '//trim(indexes(page%file)%name))
+                    return
+                end if
+                texts%n = texts%n + 1
+                texts%item(texts%n) = read_text_t(page%file, page%page, plan%reading%rounds + 1, at)
+            end associate
+        end do
+    end subroutine want_texts
+
+    subroutine read_missing(plan, indexes, reader, best, texts, status)
+        !! The texts of the best pages that no round has read. Sorts the pages.
         type(plan_t), intent(inout) :: plan
         type(index_t), intent(in) :: indexes(:)
         class(block_reader_t), intent(inout) :: reader
         type(best_t), intent(inout) :: best
-        type(answer_t), intent(inout) :: answer
+        type(read_texts_t), intent(inout) :: texts
         type(status_t), intent(out) :: status
-        type(order_t) :: order
-        type(single_t) :: single
-        integer(int64), allocatable :: at(:), at_single(:)
-        integer :: k
-        logical :: ok
-        call single_find(plan, indexes, best, single, order, ok)
-        allocate (at(best%n), at_single(single%n))
-        do k = 1, best%n
-            if (ok) call want_text(order, indexes(best%item(k)%file), best%item(k)%page, at(k), ok)
-        end do
-        do k = 1, single%n
-            if (ok) call want_text(order, indexes(single%item(k)%file), single%item(k)%page, at_single(k), ok)
-        end do
-        if (ok) call fetch(plan, reader, order, plan%second, status)
-        if (.not. status%ok()) return
-        if (ok) call single_rank(plan, single, at_single, best, at, answer%blocks, ok)
-        if (ok) call make_hits(plan, indexes, best, at, answer, ok)
-        if (.not. ok) status = status_fail(STD_ERR_FORMAT, 'a block of an index file is damaged')
-    end subroutine finish
+        call best_sort(best)
+        call want_texts(plan, indexes, best, texts, status)
+        if (status%ok()) call fetch(plan%reading, reader, status)
+    end subroutine read_missing
 
-    subroutine make_hits(plan, indexes, best, at, answer, ok)
+    subroutine make_hits(plan, indexes, best, texts, answer, status)
         type(plan_t), intent(in) :: plan
         type(index_t), intent(in) :: indexes(:)
         type(best_t), intent(in) :: best
-        integer(int64), intent(in) :: at(:)
+        type(read_texts_t), intent(in) :: texts
         type(answer_t), intent(inout) :: answer
-        logical, intent(out) :: ok
-        integer :: k
-        ok = .true.
+        type(status_t), intent(out) :: status
+        integer :: k, t
+        logical :: ok
         deallocate (answer%hits)
         allocate (answer%hits(best%n))
         do k = 1, best%n
-            answer%hits(k)%file = best%item(k)%file
-            answer%hits(k)%page = best%item(k)%page
-            answer%hits(k)%score = real(best%item(k)%score, real64) * SCORE_UNIT
-            call make_hit(answer%hits(k), indexes(best%item(k)%file), plan%q, plan%factor, plan%second, at(k), ok)
-            if (.not. ok) return
+            t = place_of(texts, best%item(k))
+            associate (hit => answer%hits(k), page => best%item(k), text => texts%item(t))
+                hit%file = page%file
+                hit%page = page%page
+                hit%score = real(page%score, real64) * SCORE_UNIT
+                call make_hit(hit, indexes(page%file), plan%q, plan%factor, plan%reading%round(text%round)%bytes, text%at, ok)
+            end associate
+            if (ok) cycle
+            status = status_fail(STD_ERR_FORMAT, 'a block of an index file is damaged')
+            return
         end do
     end subroutine make_hits
 

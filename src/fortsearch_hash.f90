@@ -3,7 +3,7 @@ module fortsearch_hash
     use iso_fortran_env, only: int32, int64
     implicit none
     private
-    public :: number_of, text_of, texts_clear
+    public :: number_of, text_of, texts_clear, hash_of
 
     type, public :: texts_t
         !! `begin(k)` is where text k starts, and `begin(k + 1)` lies behind it.

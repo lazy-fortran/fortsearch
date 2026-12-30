@@ -1,12 +1,16 @@
 program test_packing
     !! Numbers, dictionaries, columns and sorted texts come back as they were,
     !! and damaged bytes never lead outside of an array.
-    use iso_fortran_env, only: int8, int32, int64
+    use iso_fortran_env, only: int8, int32, int64, real64
     use fortsearch_bytes, only: bytes_t, add_number, add_long, read_number, long_at
     use fortsearch_columns
     use fortsearch_dictionary
     use fortsearch_hash, only: texts_t, texts_clear, number_of
+    use fortsearch_keys, only: KEY_BYTES, key_of, key_number
+    use fortsearch_lists
     use fortsearch_packing, only: pack_numbers, unpack_numbers, PACK_MAX
+    use fortsearch_postings, only: postings_t, read_pages
+    use fortsearch_short
     use fortsearch_sorting, only: sort_texts
     use fortstd_test, only: test_suite_t, test_suite_init, test_assert, test_suite_summary, test_suite_exit
     implicit none
@@ -17,6 +21,9 @@ program test_packing
     call check_numbers()
     call check_columns()
     call check_dictionary()
+    call check_keys()
+    call check_short_lists()
+    call check_long_list()
     call check_damage()
     call test_suite_summary(suite)
     call test_suite_exit(suite)
@@ -199,16 +206,119 @@ contains
         before = len(a) < len(b)
     end function before
 
+    subroutine check_keys()
+        !! Similar terms have different keys. With 48 bits by chance two of
+        !! these 400000 are the same once in 3500 times.
+        type(texts_t) :: keys
+        character(len=7) :: digits
+        integer(int64) :: next, y
+        integer(int32) :: number
+        integer :: k
+        logical :: is_new, all_new
+        all_new = .true.
+        call texts_clear(keys)
+        do k = 1000000, 1199999
+            write (digits, '(i7)') k
+            call number_of(keys, key_of(digits), number, is_new)
+            all_new = all_new .and. is_new
+            call number_of(keys, key_of(digits(4:)//'er'//digits(2:3)//'es'), number, is_new)
+            all_new = all_new .and. is_new
+        end do
+        call test_assert(suite, all_new, 'keys of similar terms')
+        ! FORMAT.md for one letter: h = 1 xor 97 = 96, y = 96 * 2097192037, of which 2**29 fits in 375 times.
+        y = 96 * 2097192037_int64
+        next = ieor(y, y / 536870912)
+        call test_assert(suite, key_number(key_of('a')) == next, 'key of a letter')
+    end subroutine check_keys
+
+    subroutine check_short_lists()
+        !! Terms with 1 to 2047 pages, up to the last page that a file can have.
+        type(short_t), allocatable :: s, back
+        type(bytes_t) :: a
+        character(len=KEY_BYTES) :: key(PACK_MAX)
+        integer(int32), allocatable :: page(:, :), impact(:, :)
+        integer, parameter :: MANY = LONG_LIST - 1
+        integer :: n(PACK_MAX), k, j, t
+        logical :: ok, all_ok
+        allocate (s, back, page(MANY, PACK_MAX), impact(MANY, PACK_MAX))
+        do t = 1, PACK_MAX
+            write (key(t), '(i6)') 1000 + 999 * t
+            n(t) = 1 + random_below(3)
+            if (t == 5 .or. t == 77) n(t) = MANY
+            do k = 1, n(t)
+                page(k, t) = huge(0_int32) - 1 - (n(t) - k) * merge(1, 1000000, t == 5)
+                impact(k, t) = 1 + random_below(31)
+            end do
+            call short_add(s, key(t), page(:n(t), t), impact(:n(t), t))
+        end do
+        call test_assert(suite, s%is_full .and. s%terms == PACK_MAX, 'full block of short lists')
+        call short_write(s, a)
+        call short_read(a%b(:a%n), int(huge(0_int32), int64), back, ok)
+        all_ok = ok .and. back%terms == PACK_MAX .and. s%terms == 0
+        do t = 1, back%terms
+            j = short_place(back, key(t))
+            all_ok = all_ok .and. j == t .and. all(back%page(back%begin(t) + 1:back%begin(t + 1)) == page(:n(t), t)) .and. &
+                all(back%impact(back%begin(t) + 1:back%begin(t + 1)) == impact(:n(t), t))
+        end do
+        call test_assert(suite, all_ok .and. short_place(back, 'abcdef') == 0, 'short lists')
+        call short_read(a%b(:a%n), int(huge(0_int32), int64) - 1, back, ok)
+        call test_assert(suite, .not. ok, 'a page behind the last of the file')
+    end subroutine check_short_lists
+
+    subroutine check_long_list()
+        !! All blocks of all layers together have every page once with its impact.
+        type(list_writer_t), allocatable :: w
+        type(blocks_t) :: blocks
+        type(postings_t) :: part
+        integer(int32) :: impact(0:29999)
+        integer(int64) :: place
+        integer :: k, l, seen, i
+        logical :: ok, all_ok
+        allocate (w)
+        call list_clear(w)
+        do k = 0, size(impact) - 1
+            impact(k) = 0
+            if (random_below(3) == 0) cycle
+            impact(k) = min(31, 1 + random_below(12) * merge(3, 1, random_below(30) == 0))
+        end do
+        call list_expect(w, [(real(count(impact == k), real64), k=0, CLASSES - 1)])
+        do k = 0, size(impact) - 1
+            if (impact(k) > 0) call list_add(w, int(k, int32), impact(k))
+        end do
+        call list_finish(w, 1000_int64)
+        call blocks_read(w%table%b(:w%table%n), 0_int64, w%table%n, size(impact, kind=int64), blocks, ok)
+        call test_assert(suite, ok .and. blocks%pages == count(impact > 0) .and. blocks%begin(3) > blocks%begin(2), 'layers')
+        all_ok = ok
+        seen = 0
+        do l = 1, LAYERS
+            do k = blocks%begin(l), blocks%begin(l + 1) - 1
+                place = blocks%place(k) - 1000
+                call read_pages(w%blocks%b(:w%blocks%n), place, blocks%first(k) - 1, int(blocks%count(k)), part, ok)
+                all_ok = all_ok .and. ok .and. blocks%best(k) == maxval(part%impact(:part%n)) .and. &
+                    place == blocks%place(k) - 1000 + blocks%length(k) .and. part%page(part%n) == blocks%last(k)
+                do i = 1, part%n
+                    all_ok = all_ok .and. impact(part%page(i)) == part%impact(i) .and. part%impact(i) >= blocks%least(l)
+                    impact(part%page(i)) = 0
+                end do
+                seen = seen + part%n
+            end do
+        end do
+        call test_assert(suite, all_ok .and. seen == blocks%pages .and. all(impact == 0), 'long list')
+    end subroutine check_long_list
+
     subroutine check_damage()
         !! With bounds checked by the compiler this fails if a read leaves the bytes.
         type(bytes_t) :: a
         type(column_t) :: c
         type(dictionary_t) :: d
         type(entry_t) :: entry
+        type(blocks_t) :: blocks
+        type(short_t), allocatable :: short
         integer(int32) :: values(PACK_MAX)
         integer(int64) :: place, group(PACK_MAX), number, found, next
         integer :: round, k
         logical :: ok
+        allocate (short)
         do round = 1, 30000
             a%n = 0
             do k = 1, 1 + random_below(12)
@@ -216,6 +326,8 @@ contains
             end do
             place = random_below(int(a%n) + 1)
             call unpack_numbers(a%b(:a%n), place, values, random_below(PACK_MAX + 1), ok)
+            call short_read(a%b(:a%n), 1000_int64, short, ok)
+            call blocks_read(a%b(:a%n), 0_int64, a%n, 1000000_int64, blocks, ok)
             call column_open(a%b(:a%n), 0_int64, a%n, c, ok)
             if (ok) call column_group(a%b(:a%n), c, int(random_below(9), int64), group, ok)
             call column_open(a%b(:a%n), 0_int64, a%n, c, ok)

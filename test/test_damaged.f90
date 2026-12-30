@@ -38,7 +38,7 @@ contains
         integer(int64) :: place, n
         integer :: round, k, opened
         opened = 0
-        allocate (question, s, builder, pages(299))
+        allocate (question, s, builder, pages(2300))
         allocate (s%file(1))
         call make_pages(pages)
         call builder_open(builder, s%file(1))
@@ -51,6 +51,9 @@ contains
         call index_open(index(1), s, '1', n, status)
         call test_assert(suite, status%ok(), 'the file is good before')
         call index_close(index(1))
+        s%file(1)%bytes(n) = iachar('1', int8)
+        call index_open(index(1), s, '1', n, status)
+        call test_assert(suite, index_text(status%message, 'built again') > 0, 'a file of version 1 is refused')
         do round = 1, damaged
             s%file(1)%bytes(:n) = good
             do k = 1, 1 + random_below(8)
@@ -75,6 +78,11 @@ contains
         end do
         call test_assert(suite, opened > 0 .and. opened < damaged, 'some faults are found when a file is opened')
     end subroutine check_damaged_files
+
+    pure integer function index_text(text, part)
+        character(len=*), intent(in) :: text, part
+        index_text = index(text, part)
+    end function index_text
 
     integer(int64) function index_place(bytes, n)
         !! Somewhere in the local part, whose place is in the footer.
