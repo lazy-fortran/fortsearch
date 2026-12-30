@@ -80,21 +80,36 @@ contains
         call take_text(texts, record%body, body)
         hit%time = record%time
         hit%language = language_name(int(record%language))
-        call hit_show(hit, q, weight, title, body)
-        hit%has_phrases = .true.
+        call add_texts(hit, q, weight, title, body)
     end subroutine make_hit
 
     subroutine hit_show(hit, question, weight, title, text)
         !! Title and passage of a hit with their marks, from the texts of the
-        !! page. `weight` is that of the answer. Tells also whether the page
-        !! has the phrases of the question and none of the excluded ones, which
-        !! `search` does not know if the texts are not in the file.
+        !! page. `weight` is that of the answer. If the page does not have the
+        !! phrases of the question or has an excluded one, only `has_phrases`
+        !! is set. `search` does not know this if the texts are not in the file.
+        type(hit_t), intent(inout) :: hit
+        type(question_t), intent(in) :: question
+        real(real32), intent(in) :: weight(:)
+        character(len=*), intent(in) :: title, text
+        type(text_t) :: texts(PAGE_TEXTS)
+        if (question%phrases > 0) then
+            texts(1)%text = title
+            texts(2)%text = ''
+            texts(3)%text = text
+            texts(4)%text = hit%address
+            call meets_phrases(question, weight, texts, language_number(hit%language), hit%has_phrases)
+            if (.not. hit%has_phrases) return
+        end if
+        call add_texts(hit, question, weight, title, text)
+    end subroutine hit_show
+
+    subroutine add_texts(hit, question, weight, title, text)
         type(hit_t), intent(inout) :: hit
         type(question_t), intent(in) :: question
         real(real32), intent(in) :: weight(:)
         character(len=*), intent(in) :: title, text
         type(passage_t) :: passage
-        type(text_t) :: texts(PAGE_TEXTS)
         integer :: language
         language = language_number(hit%language)
         hit%title = title
@@ -105,20 +120,15 @@ contains
         hit%passage = text(passage%first:passage%last)
         hit%marks = passage%marks
         hit%mark = passage%mark - passage%first + 1
-        if (question%phrases == 0) return
-        texts(1)%text = title
-        texts(2)%text = ''
-        texts(3)%text = text
-        texts(4)%text = hit%address
-        call meets_phrases(question, texts, language, hit%has_phrases)
-    end subroutine hit_show
+    end subroutine add_texts
 
-    subroutine page_meets(index, page, q, bytes, at, meets, ok)
+    subroutine page_meets(index, page, q, weight, bytes, at, meets, ok)
         !! Whether the page has the phrases of the question. Without texts in
         !! the file nothing speaks against it.
         type(index_t), intent(in) :: index
         integer(int32), intent(in) :: page
         type(question_t), intent(in) :: q
+        real(real32), intent(in) :: weight(:)
         integer(int8), intent(in), contiguous :: bytes(:)
         integer(int64), intent(in) :: at
         logical, intent(out) :: meets, ok
@@ -133,7 +143,7 @@ contains
         call take_text(texts, record%body, text(3)%text)
         call take_text(texts, record%address, text(4)%text)
         meets = len(text(1)%text) + len(text(2)%text) + len(text(3)%text) == 0
-        if (.not. meets) call meets_phrases(q, text, int(record%language), meets)
+        if (.not. meets) call meets_phrases(q, weight, text, int(record%language), meets)
     end subroutine page_meets
 
     pure subroutine read_page(texts, number, record, ok)

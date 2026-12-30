@@ -40,21 +40,21 @@ module fortsearch_finder
 
 contains
 
-    pure subroutine finder_open(f, language, q, for_phrases, weight)
-        !! For the words of phrases, or for all that add to the score.
+    pure subroutine finder_open(f, language, q, weight, units)
+        !! For all words that add to the score, or for those with these units.
         !! `weight(t)` is that of term t.
         type(finder_t), intent(inout) :: f
         integer, intent(in) :: language
         type(question_t), intent(in) :: q
-        logical, intent(in) :: for_phrases
         real(real32), intent(in) :: weight(:)
+        integer, intent(in), optional :: units(:)
         character(len=*), parameter :: SIGNS = "'-_.,"
         integer :: t, k, l, c
         allocate (f%found(64))
         f%language = language
         f%has = q%term%weight > 0
         do t = 1, q%terms
-            if (for_phrases) f%has(t) = any([(any(q%phrase(k)%unit(:q%phrase(k)%n) == q%term(t)%unit), k=1, q%phrases)])
+            if (present(units)) f%has(t) = any(units == q%term(t)%unit)
             if (.not. f%has(t)) cycle
             f%wanted = ibset(f%wanted, q%term(t)%unit)
             f%weight(q%term(t)%unit) = max(f%weight(q%term(t)%unit), weight(t))

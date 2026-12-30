@@ -14,7 +14,7 @@ module fortsearch_search
     use fortstd_status, only: status_t, status_fail, STD_ERR_ARGUMENT, STD_ERR_FORMAT
     use fortstd_system, only: time_steady
     use fortsearch_best
-    use fortsearch_hits, only: hit_t, want_text, make_hit, page_meets
+    use fortsearch_hits, only: hit_t, make_hit
     use fortsearch_index, only: index_t
     use fortsearch_plan
     use fortsearch_question
@@ -22,6 +22,7 @@ module fortsearch_search
     use fortsearch_reading, only: fetch
     use fortsearch_scoring, only: SCORE_UNIT
     use fortsearch_storage, only: block_reader_t
+    use fortsearch_texts
     implicit none
     private
     public :: search
@@ -42,18 +43,6 @@ module fortsearch_search
         logical :: is_complete = .true.          ! false if there may be more pages with the phrases
         integer(int64) :: ranking_time = 0       ! nanoseconds until the pages were known, without their texts
     end type answer_t
-
-    type :: read_text_t
-        integer :: file = 0
-        integer(int32) :: page = 0
-        integer :: round = 0                     ! in which it was read
-        integer(int64) :: at = 0
-    end type read_text_t
-
-    type :: read_texts_t
-        integer :: n = 0
-        type(read_text_t), allocatable :: item(:)
-    end type read_texts_t
 
 contains
 
@@ -151,8 +140,8 @@ contains
         type(answer_t), intent(inout) :: answer
         type(status_t), intent(out) :: status
         type(best_t) :: some
-        integer :: seen, k, t
-        logical :: meets, ok
+        logical, allocatable :: meets(:)
+        integer :: seen, k
         plan%most = 2 * most + 10
         call best_open(best, most)
         seen = 0
@@ -160,16 +149,11 @@ contains
             call find_pages(plan, indexes, reader, texts, some, answer, status)
             if (status%ok()) call read_missing(plan, indexes, reader, some, texts, status)
             if (.not. status%ok()) return
+            call check_phrases(plan, indexes, some%item(seen + 1:some%n), texts, meets, status)
+            if (.not. status%ok()) return
             do k = seen + 1, some%n
                 if (best%n == most) return
-                t = place_of(texts, some%item(k))
-                associate (page => some%item(k), text => texts%item(t))
-                    call page_meets(indexes(page%file), page%page, plan%q, plan%reading%round(text%round)%bytes, text%at, &
-                        meets, ok)
-                    if (.not. ok) status = status_fail(STD_ERR_FORMAT, 'a block of an index file is damaged')
-                    if (.not. ok) return
-                    if (meets) call best_add(best, page)
-                end associate
+                if (meets(k - seen)) call best_add(best, some%item(k))
             end do
             if (some%n < plan%most) return
             answer%is_complete = plan%most < LOOKED_AT_MOST
@@ -178,44 +162,6 @@ contains
             plan%most = min(4 * plan%most, LOOKED_AT_MOST)
         end do
     end subroutine find_with_phrases
-
-    ! --- texts ------------------------------------------------------------------------
-
-    pure integer function place_of(texts, page) result(k)
-        !! Behind the last one if the text was not asked for.
-        type(read_texts_t), intent(in) :: texts
-        type(found_t), intent(in) :: page
-        do k = 1, texts%n
-            if (texts%item(k)%page == page%page .and. texts%item(k)%file == page%file) return
-        end do
-    end function place_of
-
-    subroutine want_texts(plan, indexes, best, texts, status)
-        type(plan_t), intent(inout) :: plan
-        type(index_t), intent(in) :: indexes(:)
-        type(best_t), intent(in) :: best
-        type(read_texts_t), intent(inout) :: texts
-        type(status_t), intent(out) :: status
-        type(read_text_t), allocatable :: grown(:)
-        integer(int64) :: at
-        integer :: k
-        logical :: ok
-        allocate (grown(texts%n + best%n))
-        if (texts%n > 0) grown(:texts%n) = texts%item(:texts%n)
-        call move_alloc(grown, texts%item)
-        do k = 1, best%n
-            associate (page => best%item(k))
-                if (place_of(texts, page) <= texts%n) cycle
-                call want_text(plan%reading, indexes(page%file), page%page, at, ok)
-                if (.not. ok) then
-                    status = status_fail(STD_ERR_FORMAT, 'index file is damaged: '//trim(indexes(page%file)%name))
-                    return
-                end if
-                texts%n = texts%n + 1
-                texts%item(texts%n) = read_text_t(page%file, page%page, plan%reading%rounds + 1, at)
-            end associate
-        end do
-    end subroutine want_texts
 
     subroutine read_missing(plan, indexes, reader, best, texts, status)
         !! The texts of the best pages that no round has read. Sorts the pages.

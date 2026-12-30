@@ -19,33 +19,112 @@ module fortsearch_phrases
 
 contains
 
-    subroutine meets_phrases(q, texts, language, meets)
+    subroutine meets_phrases(q, weight, texts, language, meets)
         !! Whether a page with these texts has what is asked for as a phrase.
+        !! Its rarest word is looked for, then only its surroundings are read.
         type(question_t), intent(in) :: q
+        real(real32), intent(in) :: weight(:)                ! of the terms
         type(text_t), intent(in) :: texts(PAGE_TEXTS)
         integer, intent(in) :: language
         logical, intent(out) :: meets
-        type(finder_t), allocatable :: f
-        real(real32) :: weight(TERMS_IN_QUESTION)
-        logical :: has(PHRASES_MAX)
-        integer :: k, p, begin
-        weight = 1
-        has = .false.
-        allocate (f)
-        call finder_open(f, language, q, .true., weight)
-        do k = 1, PAGE_TEXTS
-            call finder_run(f, q, texts(k)%text, 1, len(texts(k)%text), .false.)
-            do p = 1, q%phrases
-                if (has(p)) cycle
-                call find_phrase(f, q, q%phrase(p), texts(k)%text, begin)
-                has(p) = begin > 0
-            end do
-        end do
+        type(finder_t), allocatable :: rare, all_words
+        integer :: k, p
+        logical :: has
         meets = .true.
         do p = 1, q%phrases
-            meets = meets .and. (has(p) .eqv. q%phrase(p)%role == REQUIRED_GROUP)
+            if (allocated(rare)) deallocate (rare, all_words)
+            allocate (rare, all_words)
+            call finder_open(rare, language, q, weight, [rarest_unit(q, weight, q%phrase(p))])
+            call finder_open(all_words, language, q, weight, q%phrase(p)%unit(:q%phrase(p)%n))
+            has = .false.
+            do k = 1, PAGE_TEXTS
+                if (.not. has) call look_around(rare, all_words, q, q%phrase(p), texts(k)%text, has)
+            end do
+            meets = has .eqv. q%phrase(p)%role == REQUIRED_GROUP
+            if (.not. meets) return
         end do
     end subroutine meets_phrases
+
+    pure integer function rarest_unit(q, weight, phrase) result(unit)
+        !! The word with the largest weight. Among those without one, in an
+        !! excluded phrase, the longest.
+        type(question_t), intent(in) :: q
+        real(real32), intent(in) :: weight(:)
+        type(phrase_t), intent(in) :: phrase
+        real(real32) :: value, highest
+        integer :: t
+        unit = phrase%unit(1)
+        highest = 0
+        do t = 1, q%terms
+            if (all(phrase%unit(:phrase%n) /= q%term(t)%unit)) cycle
+            value = weight(t) + 1.0e-6_real32 * q%term(t)%n
+            if (value <= highest) cycle
+            highest = value
+            unit = q%term(t)%unit
+        end do
+    end function rarest_unit
+
+    subroutine look_around(rare, all_words, q, phrase, text, has)
+        type(finder_t), intent(inout) :: rare, all_words
+        type(question_t), intent(in) :: q
+        type(phrase_t), intent(in) :: phrase
+        character(len=*), intent(in) :: text
+        logical, intent(out) :: has
+        integer :: k, first, last, begin
+        has = .false.
+        call finder_run(rare, q, text, 1, len(text), .false.)
+        do k = 1, rare%n
+            call surroundings(text, phrase%n - 1, rare%found(k)%first, rare%found(k)%last, first, last)
+            call finder_run(all_words, q, text, first, last, .false.)
+            call find_phrase(all_words, q, phrase, text, begin)
+            has = begin > 0
+            if (has) return
+        end do
+    end subroutine look_around
+
+    pure subroutine surroundings(text, wanted, word_first, word_last, first, last)
+        !! From a space to a space, with `wanted` words before and behind the word.
+        character(len=*), intent(in) :: text
+        integer, intent(in) :: wanted, word_first, word_last
+        integer, intent(out) :: first, last
+        integer :: from, seen
+        seen = 0
+        first = word_first
+        do
+            from = first
+            do while (first > 1)
+                if (text(first - 1:first - 1) <= ' ') exit
+                first = first - 1
+            end do
+            seen = seen + words_in(text(first:from - 1))
+            if (seen >= wanted .or. first == 1) exit
+            first = first - 1
+        end do
+        seen = 0
+        last = word_last
+        do
+            from = last
+            do while (last < len(text))
+                if (text(last + 1:last + 1) <= ' ') exit
+                last = last + 1
+            end do
+            seen = seen + words_in(text(from + 1:last))
+            if (seen >= wanted .or. last == len(text)) exit
+            last = last + 1
+        end do
+    end subroutine surroundings
+
+    pure integer function words_in(text) result(n)
+        character(len=*), intent(in) :: text
+        type(words_t) :: words
+        type(word_t) :: word
+        n = 0
+        do
+            call next_word(text, words, word)
+            if (word%n == 0) return
+            n = n + 1
+        end do
+    end function words_in
 
     subroutine find_phrase(f, q, phrase, text, begin)
         !! The first byte of the first place, or 0. `f` has the words of the
