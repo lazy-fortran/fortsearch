@@ -7,6 +7,7 @@ program fortsearch_tool
     use fortsearch_layout, only: length_of_block
     use fortstd_status, only: status_t
     use fortstd_system, only: time_steady
+    use far_files, only: far_reader_t
     use page_files
     implicit none
     character(len=:), allocatable :: command
@@ -24,6 +25,8 @@ program fortsearch_tool
         call ask()
     case ('measure')
         call measure()
+    case ('measure-far')
+        call measure_far()
     case default
         print '(a)', 'usage: fortsearch COMMAND', &
             '  build INDEX PAGES...       one line for each page: address, title, headings, language,', &
@@ -32,7 +35,9 @@ program fortsearch_tool
             '  merge INDEX INDEXES...', &
             '  sizes INDEXES...           bytes of the local part and of the blocks', &
             '  ask QUESTION INDEXES...    word +word -word "a phrase" site: lang: after: before:', &
-            '  measure QUESTIONS HITS REPEAT INDEXES...    a file with a question in each line'
+            '  measure QUESTIONS HITS REPEAT INDEXES...    a file with a question in each line', &
+            '  measure-far QUESTIONS HITS CACHE BYTES MILLISECONDS INDEXES...    with a cache of so many bytes', &
+            '                             above files that need so long for each round'
     end select
 
 contains
@@ -205,7 +210,6 @@ contains
     subroutine measure()
         !! For each question its fastest time in microseconds, that without
         !! the texts of the hits, what was read, and the hits as address=score.
-        !! EAGER in the environment sets eager_bytes.
         type(file_reader_t) :: reader
         type(index_t), allocatable :: indexes(:)
         type(question_t), allocatable :: question
@@ -216,9 +220,7 @@ contains
         integer(int64) :: begin, best, ranking
         integer :: unit, io, hits, repeat, k
         integer(int64) :: eager
-        eager = 2097152
-        call get_environment_variable('EAGER', line, status=io)
-        if (io == 0) read (line, *) eager
+        call eager_wanted(eager)
         call open_files(5, reader, indexes)
         call argument(2, name)
         call argument(3, digits)
@@ -242,11 +244,99 @@ contains
             end do
             write (*, '(a, 6(a, i0))', advance='no') trim(line), achar(9), best / 1000, achar(9), ranking / 1000, &
                 achar(9), answer%rounds, achar(9), answer%requests, achar(9), answer%bytes, achar(9), answer%blocks
-            do k = 1, size(answer%hits)
-                write (*, '(3a, f0.5)', advance='no') achar(9), answer%hits(k)%address, '=', answer%hits(k)%score
-            end do
-            print '(a)', ''
+            call print_hits(answer)
         end do
     end subroutine measure
+
+    subroutine eager_wanted(eager)
+        !! EAGER in the environment, or as many bytes as `search` takes.
+        integer(int64), intent(out) :: eager
+        character(len=20) :: digits
+        integer :: missing
+        eager = 2097152
+        call get_environment_variable('EAGER', digits, status=missing)
+        if (missing == 0) read (digits, *) eager
+    end subroutine eager_wanted
+
+    subroutine print_hits(answer)
+        type(answer_t), intent(in) :: answer
+        integer :: k
+        do k = 1, size(answer%hits)
+            write (*, '(3a, f0.5)', advance='no') achar(9), answer%hits(k)%address, '=', answer%hits(k)%score
+        end do
+        print '(a)', ''
+    end subroutine print_hits
+
+    subroutine measure_far()
+        !! Each question once: its microseconds, the rounds, ranges and bytes
+        !! that it needed, those of them that were far, and the hits.
+        type(far_reader_t), target :: far
+        type(cache_t), target :: cache
+        type(cached_reader_t) :: reader
+        type(index_t), allocatable :: indexes(:)
+        type(question_t), allocatable :: question
+        type(answer_t) :: answer
+        type(status_t) :: status
+        character(len=:), allocatable :: name, digits
+        character(len=1000) :: line
+        integer(int64) :: begin, eager
+        integer :: unit, io, hits
+        call argument(3, digits)
+        read (digits, *) hits
+        call open_far(far, cache, reader, indexes)
+        call eager_wanted(eager)
+        call argument(2, name)
+        open (newunit=unit, file=name, status='old', action='read')
+        allocate (question)
+        do
+            read (unit, '(a)', iostat=io) line
+            if (io /= 0) exit
+            call question_parse(trim(line), question)
+            reader%distant_rounds = 0
+            reader%distant_ranges = 0
+            reader%distant_bytes = 0
+            begin = time_steady()
+            call search(indexes, question, reader, answer, status, hits=hits, eager_bytes=eager)
+            call check(status)
+            write (*, '(a, 7(a, i0))', advance='no') trim(line), achar(9), (time_steady() - begin) / 1000, &
+                achar(9), answer%rounds, achar(9), answer%requests, achar(9), answer%bytes, &
+                achar(9), reader%distant_rounds, achar(9), reader%distant_ranges, achar(9), reader%distant_bytes
+            call print_hits(answer)
+        end do
+        call cache_close(cache, status)
+        call check(status)
+    end subroutine measure_far
+
+    subroutine open_far(far, cache, reader, indexes)
+        !! The hot ranges are pinned before the delay begins.
+        type(far_reader_t), intent(inout), target :: far
+        type(cache_t), intent(inout), target :: cache
+        type(cached_reader_t), intent(inout) :: reader
+        type(index_t), allocatable, intent(out) :: indexes(:)
+        type(range_t), allocatable :: ranges(:)
+        type(status_t) :: status
+        character(len=:), allocatable :: name, digits
+        integer(int64) :: most_bytes, milliseconds
+        integer :: f, k
+        call argument(4, name)
+        call argument(5, digits)
+        read (digits, *) most_bytes
+        call argument(6, digits)
+        read (digits, *) milliseconds
+        call cache_open(cache, name, most_bytes, status)
+        call check(status)
+        call open_files(7, far%files, indexes)
+        reader%cache => cache
+        reader%distant => far
+        do f = 1, size(indexes)
+            call cache_add(cache, indexes(f)%name, far%files%size_of(indexes(f)%name))
+            call hot_ranges(indexes(f), ranges)
+            do k = 1, size(ranges)
+                call cache_pin(reader, ranges(k), status)
+                call check(status)
+            end do
+        end do
+        far%delay = milliseconds * 1000000
+    end subroutine open_far
 
 end program fortsearch_tool
