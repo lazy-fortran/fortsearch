@@ -1,4 +1,4 @@
-# Index file, version 3
+# Index file, version 4
 
 An index file holds a batch of pages and never changes. It has two parts:
 
@@ -71,4 +71,4 @@ The impact of a term in a page is $w / (k_1 + w)$ with $w$ as in README.md. It i
 
 **Table of a long list**: the count of pages and the place of its first block in the file as numbers. 32 bytes $\operatorname{round}(8 \log_2(1 + c_i))$ with the count $c_i$ of pages with impact $i$ from 0 to 31. A byte with the count of layers. For each layer a byte with its smallest impact and the count of its pages as a number. Then for each layer in groups of 128 blocks three sets of packed numbers: last page minus last page of the block before minus the count of pages in the block, length of the block, and 31 minus the largest impact in it. The blocks of all layers follow each other in the file.
 
-**Footer**, 120 bytes: longs with the number of pages, the length of the blocks, which is also where the local part begins, the places of the eleven sections and of the footer within the local part, then the eight characters `fsearch3`.
+**Footer**, 120 bytes: longs with the number of pages, the length of the blocks, which is also where the local part begins, the places of the eleven sections and of the footer within the local part, then the eight characters `fsearch4`.

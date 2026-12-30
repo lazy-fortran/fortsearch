@@ -11,7 +11,7 @@ module fortsearch_layout
     integer, parameter, public :: SECTION_TIME = 1, SECTION_LANGUAGE = 2, SECTION_SITE = 3, SECTION_SITES = 4, &
         SECTION_FRAME_FIRST = 5, SECTION_FRAME_PLACE = 6, SECTION_LONG = 7, SECTION_TABLES = 8, SECTION_SPARSE = 9, &
         SECTION_PAIR_LEVEL = 10, SECTION_PAIR_PLACE = 11
-    character(len=8), parameter, public :: MAGIC = 'fsearch3'
+    character(len=8), parameter, public :: MAGIC = 'fsearch4'
     integer(int64), parameter, public :: FOOTER_BYTES = 8 * (SECTIONS + 3) + len(MAGIC)
 
     integer, parameter, public :: IDENTITY_BYTES = 32

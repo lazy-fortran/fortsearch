@@ -72,7 +72,7 @@ Pages and questions go through the same analysis:
 
 `next_word` finds the words of a text and `terms_of_word` gives their terms.
 
-The stemmers follow the algorithms of [Snowball](https://snowballstem.org) (BSD licence, Martin Porter and Richard Boulton). All 42650 words of its English vocabulary agree, and all but four of the 35053 German ones, which have the letters é or ç.
+The stemmers follow the algorithms of [Snowball](https://snowballstem.org) (BSD licence, Martin Porter and Richard Boulton). All 42650 words of its English vocabulary agree, and all but four of the 35053 German ones, which have the letters é or ç. German stems in -as, -os and -ys lose the s afterwards, except those in -los, so that Autos and Auto are one term.
 
 ## Ranking
 
@@ -80,7 +80,7 @@ The score of a page is a sum over the words $t$ of the question,
 
 $$\sum_t \ln\left(1 + \frac{N - n_t + 1/2}{n_t + 1/2}\right) \frac{w_t}{k_1 + w_t}, \qquad w_t = \sum_f \frac{g_f\, h_{tf}}{1 - b_f + b_f\, l_f / u_f},$$
 
-with $N$ pages, $n_t$ of them with the word, $h_{tf}$ its frequency in field $f$, $l_f$ the length of the field in words and $k_1 = 1.2$.
+with $N$ pages, $n_t$ of them with the word, $h_{tf}$ its frequency in field $f$, $l_f$ the length of the field in words and $k_1 = 2$.
 
 | Field | $g_f$ | $b_f$ | $u_f$ |
 |---|---:|---:|---:|
@@ -100,12 +100,12 @@ The pages of a frequent word are kept in layers by falling fraction ([Ding, Suel
 | Bytes per page | version 1 | now | Tantivy |
 |---|---:|---:|---:|
 | local part | 29 | 17 | |
-| lists of pages | 846 | 465 | 565 |
+| lists of pages | 846 | 471 | 565 |
 | positions | 1098 | 0 | 1312 |
-| pairs of neighbouring words | 0 | 184 | |
+| pairs of neighbouring words | 0 | 185 | |
 | names of words | in the lists | 0 | 202 |
 | addresses, without texts | | 36 | |
-| all without texts | 1973 | 702 | 2079 |
+| all without texts | 1973 | 708 | 2079 |
 | texts | 2064 | 2064 | 2900 |
 
 The caller's `identity` comes on top, since hashes cannot be compressed. Building without texts takes 86 s.
@@ -129,10 +129,25 @@ All questions without a phrase took two rounds, phrases 3 without texts in the f
 
 `fortsearch build`, `merge`, `sizes`, `ask` and `measure` are the program for this. `test/exhaustive.py` computes scores of all pages by the formula above, without code from here, and compares them with the output of `measure`.
 
+## Quality
+
+nDCG@10 for questions with rated pages, each set of pages in an index of its own. Tantivy without weights for fields, which gives it higher values here, and with its stemmer for the language.
+
+| Questions | pages | fortsearch | Tantivy | with stemmer |
+|---|---:|---:|---:|---:|
+| 300 [SciFact](https://huggingface.co/datasets/BeIR/scifact), English | 5 183 | 0.689 | 0.624 | 0.661 |
+| 799 [MIRACL](https://huggingface.co/datasets/mteb/MIRACLRetrievalHardNegatives), English | 178 768 | 0.334 | 0.319 | 0.329 |
+| 305 MIRACL, German | 71 277 | 0.204 | 0.183 | 0.210 |
+| 1500 [GermanQuAD](https://huggingface.co/datasets/mteb/germanquad-retrieval) | 474 | 0.955 | 0.883 | 0.920 |
+| 1500 [GerDaLIR](https://huggingface.co/datasets/mteb/GerDaLIRSmall), German case law | 9 969 | 0.480 | 0.587 | 0.586 |
+
+[Thakur and others (2021)](https://arxiv.org/abs/2104.08663) give 0.665 for BM25 on SciFact. $k_1$ was chosen with these questions among 1.2, 2, 2.5 and 3, so the values are not those of an independent test. The questions of GerDaLIR have 93 words on average, of which a question here keeps the first 40. With questions of 40 words the values are 0.451, 0.475 and 0.469.
+
 ## Limits
 
 - Phrases of frequent words that are seldom side by side take long, since the filter lets false pages pass and their texts have to be read. After 500 texts the search gives what it has found.
 - A page with 10 kB of text takes about 1.2 kB, of which the filter is 340 bytes.
 - A word is known by 48 bits of a hash. In a file with ten million words a question for a word that no page has finds another one once in 28 million times.
+- A question has at most 40 words. `question%is_cut` tells if there were more.
 - A file has at most $2^{31} - 2$ pages.
 - Words of other languages than English and German have no stems.

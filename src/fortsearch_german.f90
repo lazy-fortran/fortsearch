@@ -3,7 +3,7 @@ module fortsearch_german
     !! ä, ö, ü and ß are one byte each here, as in Latin-1.
     implicit none
     private
-    public :: stem_german
+    public :: stem_german, join_plural
 
     character(len=1), parameter, public :: A_UMLAUT = char(228), O_UMLAUT = char(246), U_UMLAUT = char(252), &
         SHARP_S = char(223)
@@ -36,6 +36,15 @@ contains
             end select
         end do
     end subroutine stem_german
+
+    pure subroutine join_plural(w, n)
+        !! Autos, Kameras and Handys are forms of Auto, Kamera and Handy, which
+        !! Snowball leaves apart. Words like kostenlos keep their s.
+        character(len=*), intent(in) :: w
+        integer, intent(inout) :: n
+        if (n < 5) return
+        if (w(n:n) == 's' .and. index('aoy', w(n - 1:n - 1)) > 0 .and. .not. ends(w(1:n), 'los')) n = n - 1
+    end subroutine join_plural
 
     pure subroutine prepare(w, n)
         character(len=*), intent(inout) :: w
