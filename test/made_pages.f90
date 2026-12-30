@@ -207,7 +207,7 @@ contains
         impact_of = 0
         if (w == 0) return
         step = -log(0.03_real64) / 30
-        impact_of = exp(step * nint(max(log(w / (1.2_real64 + w)), log(0.03_real64)) / step))
+        impact_of = exp(step * nint(max(log(w / (2 + w)), log(0.03_real64)) / step))
     end function impact_of
 
     subroutine right_answer(pages, task, score)

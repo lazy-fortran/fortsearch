@@ -21,7 +21,7 @@ module fortsearch_scoring
     integer, parameter, public :: IMPACT_LEVELS = 31
     real(real32), parameter, public :: SCORE_UNIT = 2.0_real32**(-20)   ! of a whole number
 
-    real(real64), parameter :: K1 = 1.2_real64
+    real(real64), parameter :: K1 = 2.0_real64
     real(real64), parameter :: LOWEST = 0.03_real64          ! impact of level 1
     real(real64), parameter :: WEIGHT(FIELDS) = [5.0_real64, 3.0_real64, 1.0_real64, 2.0_real64]
     real(real64), parameter :: LENGTH_SHARE(FIELDS) = [0.5_real64, 0.5_real64, 0.75_real64, 0.5_real64]   ! b

@@ -3,7 +3,7 @@ module fortsearch_terms
     !! same ones: a page those of its language, a question those of every language.
     use fortsearch_words, only: WORD_MAX, JOINT
     use fortsearch_english, only: stem_english
-    use fortsearch_german, only: stem_german, A_UMLAUT, O_UMLAUT, U_UMLAUT, SHARP_S
+    use fortsearch_german, only: stem_german, join_plural, A_UMLAUT, O_UMLAUT, U_UMLAUT, SHARP_S
     use fortsearch_compounds, only: split_compound, PARTS_MAX
     implicit none
     private
@@ -193,6 +193,7 @@ contains
             stem = letters
             m = n
             call stem_german(stem, m)
+            call join_plural(stem, m)
             call add_plain(stem(:m), kind, place, terms)
             call add_compound(letters(:n), place, terms)
         else

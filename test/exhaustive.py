@@ -15,7 +15,7 @@ try:
 except ImportError:
     STEMMER = None
 
-K1 = 1.2
+K1 = 2.0
 WEIGHT = [5.0, 3.0, 1.0, 2.0]
 SHARE = [0.5, 0.5, 0.75, 0.5]
 USUAL = [8.0, 20.0, 600.0, 8.0]

@@ -133,6 +133,10 @@ contains
             '[Gravitationswellen: gravitationswell/0 gravitation/0 well/0][Schulhaus: schulhaus/0 schul/0 haus/0]')
         call check('Abteilung Computer Präsident wunderbar', 'de', &
             '[Abteilung: abteil/0][Computer: comput/0][Präsident: prasident/0][wunderbar: wunderbar/0]')
+        call check('Autos Auto Kameras Kamera kostenlos', 'de', &
+            '[Autos: auto/0][Auto: auto/0][Kameras: kamera/0][Kamera: kamera/0][kostenlos: kostenlos/0]')
+        call check('Virusangriffe Testergebnis Wohngebiet', 'de', '[Virusangriffe: virusangriff/0 virus/0 angriff/0]'// &
+            '[Testergebnis: testergebnis/0 test/0 ergebnis/0][Wohngebiet: wohngebiet/0 wohn/0 gebiet/0]')
         call terms_of_word('file_read_at', 0, terms)
         call test_assert(suite, terms%places == 3, 'a name takes a place for each part')
         call test_assert(suite, all(terms%kind(:4) == [WHOLE, PART, PART, PART]), 'kinds of terms')
