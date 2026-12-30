@@ -1,9 +1,10 @@
 module fortsearch_hits
     !! What an answer shows of a page.
     use iso_fortran_env, only: int8, int32, int64, real32, real64
-    use fortzip_unzstd, only: zstd_decompress
+    use fortzip_unzstd, only: zstd_decompress, zstd_read_work_t
     use fortzip_inflate, only: ZIP_OK
     use fortsearch_bytes, only: read_number, take_text
+    use fortsearch_finder, only: finder_t
     use fortsearch_index, only: index_t, index_frame
     use fortsearch_layout, only: record_t, read_record
     use fortsearch_passages, only: passage_t, find_passage, find_marks, MARKS_MAX
@@ -19,6 +20,8 @@ module fortsearch_hits
         !! Texts that were unpacked last, from the place `at`.
         integer(int64) :: at = -1
         integer(int8), allocatable :: texts(:)
+        type(zstd_read_work_t), allocatable, private :: work
+        type(finder_t), allocatable, private :: finder       ! of the words of the question
     end type opened_t
 
     type, public :: hit_t
@@ -62,14 +65,15 @@ contains
         call index_frame(index, int(page, int64), place, length, first, behind, ok)
         if (.not. ok) return
         if (opened%at /= at) then
-            call zstd_decompress(bytes(at + 1:at + length), opened%texts, status)
+            if (.not. allocated(opened%work)) allocate (opened%work)
+            call zstd_decompress(bytes(at + 1:at + length), opened%texts, status, opened%work)
             ok = status == ZIP_OK
             opened%at = merge(at, -1_int64, ok)
         end if
         if (ok) call read_page(opened%texts, page - first, record, ok)
     end subroutine open_page
 
-    subroutine make_hit(hit, index, q, weight, bytes, at, ok)
+    subroutine make_hit(hit, index, q, weight, bytes, at, opened, ok)
         !! `hit%page` is set. `weight(t)` is that of term t.
         type(hit_t), intent(inout) :: hit
         type(index_t), intent(in) :: index
@@ -77,10 +81,11 @@ contains
         real(real32), intent(in) :: weight(:)
         integer(int8), intent(in), contiguous :: bytes(:)
         integer(int64), intent(in) :: at
+        type(opened_t), intent(inout) :: opened
         logical, intent(out) :: ok
-        type(opened_t) :: opened
         character(len=:), allocatable :: title, body
         type(record_t) :: record
+        opened%at = -1                                 ! the last hit may be of another file or round
         call open_page(index, hit%page, bytes, at, opened, record, ok)
         if (.not. ok) return
         call take_text(opened%texts, record%address, hit%address)
@@ -89,18 +94,20 @@ contains
         call take_text(opened%texts, record%body, body)
         hit%time = record%time
         hit%language = language_name(int(record%language))
-        call add_texts(hit, q, weight, title, body)
+        call add_texts(hit, q, weight, title, body, opened%finder)
     end subroutine make_hit
 
-    subroutine hit_show(hit, question, weight, title, text)
+    subroutine hit_show(hit, question, weight, title, text, finder)
         !! Title and passage of a hit with their marks, from the texts of the
         !! page. `weight` is that of the answer. If the page does not have the
         !! phrases of the question or has an excluded one, only `has_phrases`
         !! is set. `search` does not know this if the texts are not in the file.
+        !! The `finder` is for all hits of one question, and spares work.
         type(hit_t), intent(inout) :: hit
         type(question_t), intent(in) :: question
         real(real32), intent(in) :: weight(:)
         character(len=*), intent(in) :: title, text
+        type(finder_t), allocatable, intent(inout) :: finder
         type(text_t) :: texts(PAGE_TEXTS)
         if (question%phrases > 0) then
             texts(1)%text = title
@@ -110,22 +117,23 @@ contains
             call meets_phrases(question, weight, texts, language_number(hit%language), hit%has_phrases)
             if (.not. hit%has_phrases) return
         end if
-        call add_texts(hit, question, weight, title, text)
+        call add_texts(hit, question, weight, title, text, finder)
     end subroutine hit_show
 
-    subroutine add_texts(hit, question, weight, title, text)
+    subroutine add_texts(hit, question, weight, title, text, finder)
         type(hit_t), intent(inout) :: hit
         type(question_t), intent(in) :: question
         real(real32), intent(in) :: weight(:)
         character(len=*), intent(in) :: title, text
+        type(finder_t), allocatable, intent(inout) :: finder
         type(passage_t) :: passage
         integer :: language
         language = language_number(hit%language)
         hit%title = title
-        call find_marks(title, language, question, weight, passage)
+        call find_marks(title, language, question, weight, finder, passage)
         hit%title_marks = passage%marks
         hit%title_mark = passage%mark
-        call find_passage(text, language, question, weight, passage)
+        call find_passage(text, language, question, weight, finder, passage)
         hit%passage = text(passage%first:passage%last)
         hit%marks = passage%marks
         hit%mark = passage%mark - passage%first + 1

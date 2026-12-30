@@ -14,7 +14,7 @@ module fortsearch_search
     use fortstd_status, only: status_t, status_fail, STD_ERR_ARGUMENT, STD_ERR_FORMAT
     use fortstd_system, only: time_steady
     use fortsearch_best
-    use fortsearch_hits, only: hit_t, make_hit
+    use fortsearch_hits, only: hit_t, make_hit, opened_t
     use fortsearch_index, only: index_t
     use fortsearch_pairs, only: wanted_pairs_t, wanted_pairs
     use fortsearch_plan
@@ -225,6 +225,7 @@ contains
         type(read_texts_t), intent(in) :: texts
         type(answer_t), intent(inout) :: answer
         type(status_t), intent(out) :: status
+        type(opened_t) :: opened
         integer :: k, t
         logical :: ok
         deallocate (answer%hits)
@@ -235,7 +236,8 @@ contains
                 hit%file = page%file
                 hit%page = page%page
                 hit%score = real(page%score, real64) * SCORE_UNIT
-                call make_hit(hit, indexes(page%file), plan%q, plan%factor, plan%reading%round(text%round)%bytes, text%at, ok)
+                call make_hit(hit, indexes(page%file), plan%q, plan%factor, plan%reading%round(text%round)%bytes, text%at, &
+                    opened, ok)
             end associate
             if (ok) cycle
             status = status_fail(STD_ERR_FORMAT, 'a block of an index file is damaged')

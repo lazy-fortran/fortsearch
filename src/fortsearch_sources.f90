@@ -11,7 +11,7 @@ module fortsearch_sources
     use fortsearch_packing, only: PACK_MAX
     use fortsearch_postings, only: postings_t, read_pages, BLOCK_MAX
     use fortsearch_question
-    use fortsearch_short, only: short_t, short_read, short_place
+    use fortsearch_short, only: short_find
     implicit none
     private
     public :: source_open, source_filter, source_bounds, source_short, source_unpack, source_know, first_block, meets_groups
@@ -354,17 +354,13 @@ contains
         type(index_t), intent(in) :: index
         integer(int8), intent(in), contiguous :: bytes(:)
         logical, intent(out) :: ok
-        type(short_t), allocatable :: short
-        integer :: k, n, t, pages
-        allocate (short)
-        call short_read(bytes, index%pages, short, ok)
-        t = short_place(short, term%key)
+        integer :: k, n, pages
+        call short_find(bytes, index%pages, term%key, term%page, term%impact, ok)
         term%kind = NO_TERM
-        if (.not. ok .or. t == 0) return
-        term%kind = IN_BLOCKS
-        term%page = short%page(short%begin(t) + 1:short%begin(t + 1))
-        term%impact = short%impact(short%begin(t) + 1:short%begin(t + 1))
+        if (.not. ok) return
         pages = size(term%page)
+        if (pages == 0) return
+        term%kind = IN_BLOCKS
         associate (blocks => term%blocks)
             blocks%pages = pages
             blocks%n = (pages + BLOCK_MAX - 1) / BLOCK_MAX

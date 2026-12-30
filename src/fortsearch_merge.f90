@@ -118,7 +118,7 @@ contains
     end subroutine merge_sites
 
     subroutine merge_texts(index, reader, out, status)
-        !! Frames are copied as they are if all their pages stay.
+        !! Frames are copied as they are if all their pages stay and there are not too many.
         type(index_t), intent(in) :: index
         class(block_reader_t), intent(inout) :: reader
         type(output_t), intent(inout) :: out
@@ -134,7 +134,7 @@ contains
             if (ok) call window_read(window, index, reader, place, length, at, status)
             if (.not. ok .or. .not. status%ok()) exit
             behind = min(behind, index%pages)
-            if (.not. any_removed(index, page, behind)) then
+            if (behind - page <= FRAME_PAGES .and. .not. any_removed(index, page, behind)) then
                 call writer_frame(out%file, window%bytes(at + 1:at + length), behind - page)
             else
                 call zstd_decompress(window%bytes(at + 1:at + length), texts, result)

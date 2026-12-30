@@ -21,6 +21,7 @@ module fortsearch_writer
         writer_pairs, writer_pairs_done, writer_term, writer_finish
 
     integer, parameter :: FRAME_BYTES = 16384         ! of texts, compressed together
+    integer, parameter, public :: FRAME_PAGES = 32            ! at most, because a hit unpacks a whole frame for its address
     integer, parameter :: LEVEL = 3
     integer(int64), parameter :: HELD_BYTES = 4194304
 
@@ -101,7 +102,7 @@ contains
         call add_number(w%frame, size(record, kind=int64))
         call add_bytes(w%frame, record)
         w%framed = w%framed + 1
-        if (w%frame%n >= FRAME_BYTES) call close_frame(w)
+        if (w%frame%n >= FRAME_BYTES .or. w%framed - w%frame_begin == FRAME_PAGES) call close_frame(w)
     end subroutine writer_text
 
     subroutine close_frame(w)
