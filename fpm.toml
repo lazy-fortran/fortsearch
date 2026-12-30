@@ -7,7 +7,7 @@ copyright = "Copyright 2026, Christopher Albert"
 description = "Full-text search: analysis of words, index files, ranking"
 
 [build]
-auto-executables = true
+auto-executables = false
 auto-tests = true
 
 [fortran]
