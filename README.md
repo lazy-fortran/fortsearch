@@ -51,7 +51,7 @@ subroutine read(self, ranges, bytes, status)
     ! ranges(k): file, first, length, place. The bytes go to bytes(place + 1:place + length)
 ```
 
-One call is one round, so all its ranges should be asked for at once. Round one reads the blocks with the best pages of each word, about `eager_bytes` (2 MB unless given). Round two reads the texts of the hits and the blocks that can still matter, and a third round is needed if these change the hits. For a phrase a round reads the filters of the best 256 pages with all its words, about 184 bytes each, and further rounds the texts of those that may have it, 30 for 10 hits, then more, until enough have the phrase. After the filters of 16384 pages or 500 texts the search ends with `answer%is_complete = .false.`. The hits and scores do not depend on what is local. Memory for `most_bytes` (2 GB unless given) is the limit of a question, which gets the status `STD_ERR_BUSY` beyond it.
+One call is one round, so all its ranges should be asked for at once. Round one reads the blocks with the best pages of each word, about `eager_bytes` (32 MB unless given). Round two reads the texts of the hits and the blocks that can still matter, and a third round is needed if these change the hits. For a phrase a round reads the filters of the best 256 pages with all its words, about 184 bytes each, and further rounds the texts of those that may have it, 30 for 10 hits, then more, until enough have the phrase. After the filters of 16384 pages or 500 texts the search ends with `answer%is_complete = .false.`. The hits and scores do not depend on what is local. Memory for `most_bytes` (2 GB unless given) is the limit of a question, which gets the status `STD_ERR_BUSY` beyond it.
 
 ### Files in a bucket
 
@@ -77,6 +77,22 @@ call cache_close(cache, status)
 - `cache_close` keeps what is there for the next `cache_open` with the same size. After a crash the cache starts empty.
 - A name always means the same bytes. `cache_remove` forgets it. A cache is for one program at a time.
 - Merging and walking read whole files and take the distant reader itself.
+
+One file with 10 062 800 pages, which are 25 copies of the pages below, 648 bytes per page without texts. Each round of the distant reader is made to take 34 ms, whatever it reads. The cache had seen 20 000 other questions made of titles of pages.
+
+| median / 90 %, ms | 25 % on the disk | 50 % | distant ranges and MB of a question, 25 % |
+|---|---:|---:|---:|
+| 1000 questions made of titles, 1 to 5 words | 38 / 45 | 8 / 39 | 4, 0.4 |
+| one word | 35 / 39 | 2 / 35 | 1, 0.1 |
+| two words | 40 / 43 | 5 / 38 | 3, 0.5 |
+| three words | 42 / 48 | 38 / 42 | 5, 0.7 |
+| two of the most frequent words | 11 / 49 | 6 / 14 | 3, 0.5 |
+| `+a +b` | 41 / 45 | 8 / 41 | 3, 0.5 |
+| five words of a sentence | 49 / 60 | 42 / 49 | 8, 1.2 |
+| phrase of two words | 81 / 90 | 73 / 83 | 245, 1.8 |
+| phrase of three words | 82 / 93 | 76 / 85 | 264, 1.8 |
+
+A phrase reads the filters of 256 pages from as many places.
 
 `FORMAT.md` describes the file.
 

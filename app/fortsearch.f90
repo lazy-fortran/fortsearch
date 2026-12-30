@@ -253,7 +253,7 @@ contains
         integer(int64), intent(out) :: eager
         character(len=20) :: digits
         integer :: missing
-        eager = 2097152
+        eager = USUAL_EAGER
         call get_environment_variable('EAGER', digits, status=missing)
         if (missing == 0) read (digits, *) eager
     end subroutine eager_wanted
