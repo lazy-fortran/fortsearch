@@ -15,9 +15,9 @@ module fortsearch_question
     private
     public :: question_parse, question_clear
 
-    integer, parameter, public :: TERMS_IN_QUESTION = 96, GROUPS_MAX = 40, UNITS_MAX = 62, PHRASES_MAX = 8, SITES_MAX = 8
+    integer, parameter, public :: TERMS_IN_QUESTION = 192, GROUPS_MAX = 40, UNITS_MAX = 62, PHRASES_MAX = 8, SITES_MAX = 8
     integer, parameter, public :: OPTIONAL_GROUP = 1, REQUIRED_GROUP = 2, EXCLUDED_GROUP = 3
-    integer, parameter, public :: NEUTRAL_GROUP = 4              ! of an excluded phrase
+    integer, parameter :: ROOM = 16                              ! terms that a word may need
     real(real32), parameter :: PARTS_WEIGHT = 0.6_real32         ! of all parts of a word together
 
     type, public :: question_term_t
@@ -26,6 +26,7 @@ module fortsearch_question
         integer :: n = 0
         integer :: unit = 0
         real(real32) :: weight = 0                               ! 0: only its presence counts
+        logical :: is_sought = .true.                            ! not for the words of an excluded phrase
     end type question_term_t
 
     type, public :: group_t
@@ -36,9 +37,11 @@ module fortsearch_question
     end type group_t
 
     type, public :: phrase_t
+        !! The words of a phrase are required words. Whether they stand side
+        !! by side only the text of the page tells.
         integer :: role = REQUIRED_GROUP
         integer :: n = 0
-        integer :: unit(GROUPS_MAX) = 0, place(GROUPS_MAX) = 0
+        integer :: unit(GROUPS_MAX) = 0                          ! of the words
     end type phrase_t
 
     type, public :: question_t
@@ -113,7 +116,7 @@ contains
         integer, intent(in) :: role
         type(words_t) :: words
         type(word_t) :: word
-        integer :: k, n
+        integer :: k, n, unit
         k = index(piece, ':')
         if (k > 1 .and. k < len(piece)) then
             select case (piece(:k - 1))
@@ -144,7 +147,7 @@ contains
         do
             call next_word(piece, words, word)
             if (word%n == 0) exit
-            call add_word(q, word%text(:word%n), role)
+            call add_word(q, word%text(:word%n), role, unit)
         end do
     end subroutine add_piece
 
@@ -195,22 +198,23 @@ contains
         q%group(group) = group_t(role=role, whole=q%units)
     end subroutine new_group
 
-    subroutine add_term(q, terms, k, unit, weight)
-        !! Adds the k-th term if the unit does not have it.
+    subroutine add_term(q, text, unit, weight, is_sought)
+        !! If the unit does not have it.
         type(question_t), intent(inout) :: q
-        type(terms_t), intent(in) :: terms
-        integer, intent(in) :: k, unit
+        character(len=*), intent(in) :: text
+        integer, intent(in) :: unit
         real(real32), intent(in) :: weight
+        logical, intent(in) :: is_sought
         integer :: j
         do j = 1, q%terms
-            if (q%term(j)%unit == unit .and. q%term(j)%text == terms%text(k) (:terms%n(k))) return
+            if (q%term(j)%unit == unit .and. q%term(j)%text == text) return
         end do
         if (q%terms == TERMS_IN_QUESTION) then
             q%is_cut = .true.
             return
         end if
         q%terms = q%terms + 1
-        q%term(q%terms) = question_term_t(terms%text(k) (:terms%n(k)), terms%n(k), unit, weight)
+        q%term(q%terms) = question_term_t(text, len(text), unit, weight, is_sought)
     end subroutine add_term
 
     pure subroutine languages_of(q, languages, n)
@@ -223,28 +227,38 @@ contains
         n = 1
     end subroutine languages_of
 
-    subroutine add_word(q, word, role)
+    subroutine add_word(q, word, role, own)
+        !! `own` is the unit of the word, or 0 if there is no room.
         type(question_t), intent(inout) :: q
         character(len=*), intent(in) :: word
         integer, intent(in) :: role
+        integer, intent(out) :: own
         type(terms_t) :: terms
         integer :: languages(3), n, l, k, group, unit, ordinal
+        own = 0
         call languages_of(q, languages, n)
         call terms_of_word(word, languages(1), terms)
         if (terms%count == 0) return
-        if (is_repeated(q, terms, role)) return
+        own = unit_before(q, terms, role)
+        if (own > 0) return
+        if (q%terms > TERMS_IN_QUESTION - ROOM) then
+            q%is_cut = .true.
+            return
+        end if
         call new_group(q, role, group)
         if (group == 0) return
+        own = q%group(group)%whole
         do l = 1, n
             if (l > 1) call terms_of_word(word, languages(l), terms)
             ordinal = 0
             do k = 1, terms%count
-                if (terms%kind(k) == WHOLE) call add_term(q, terms, k, q%group(group)%whole, weight_of(role, 1.0_real32))
+                if (terms%kind(k) == WHOLE) call add_term(q, terms%text(k) (:terms%n(k)), &
+                    q%group(group)%whole, weight_of(role, 1.0_real32), .true.)
                 if (terms%kind(k) /= PART .or. role == EXCLUDED_GROUP) cycle
                 ordinal = ordinal + 1
                 if (terms%places > 1) ordinal = terms%place(k) + 1
                 call part_unit(q, group, ordinal, unit)
-                if (unit > 0) call add_term(q, terms, k, unit, weight_of(role, PARTS_WEIGHT))
+                if (unit > 0) call add_term(q, terms%text(k) (:terms%n(k)), unit, weight_of(role, PARTS_WEIGHT), .true.)
             end do
         end do
         associate (g => q%group(group))
@@ -259,26 +273,26 @@ contains
         integer, intent(in) :: role
         real(real32), intent(in) :: weight
         weight_of = weight
-        if (role == EXCLUDED_GROUP .or. role == NEUTRAL_GROUP) weight_of = 0
+        if (role == EXCLUDED_GROUP) weight_of = 0
     end function weight_of
 
-    pure logical function is_repeated(q, terms, role)
-        !! Whether an earlier word has the same first term and role.
+    pure integer function unit_before(q, terms, role) result(unit)
+        !! That of an earlier word with the same first term and role, or 0.
         type(question_t), intent(in) :: q
         type(terms_t), intent(in) :: terms
         integer, intent(in) :: role
         integer :: j, g
-        is_repeated = .false.
         do g = 1, q%groups
             if (q%group(g)%role /= role) cycle
+            unit = q%group(g)%whole
             do j = 1, q%terms
-                if (q%term(j)%unit /= q%group(g)%whole) cycle
-                is_repeated = q%term(j)%text == terms%text(1) (:terms%n(1))
+                if (q%term(j)%unit /= unit) cycle
+                if (q%term(j)%text == terms%text(1) (:terms%n(1))) return
                 exit
             end do
-            if (is_repeated) return
         end do
-    end function is_repeated
+        unit = 0
+    end function unit_before
 
     subroutine part_unit(q, group, ordinal, unit)
         !! The unit of a part. The parts of a word have units that follow each other.
@@ -304,43 +318,64 @@ contains
     end subroutine part_unit
 
     subroutine add_phrase(q, text, role)
-        !! Each word is a group of its own, since all have to be there.
         type(question_t), intent(inout) :: q
         character(len=*), intent(in) :: text
         integer, intent(in) :: role
         type(words_t) :: words
         type(word_t) :: word
-        type(terms_t) :: terms
         type(phrase_t) :: phrase
-        integer :: languages(3), n, l, k, group, place, group_role
-        call languages_of(q, languages, n)
-        group_role = merge(NEUTRAL_GROUP, REQUIRED_GROUP, role == EXCLUDED_GROUP)
-        phrase%role = role
-        place = 0
+        integer :: n, unit
+        n = 0
         do
             call next_word(text, words, word)
             if (word%n == 0) exit
-            call new_group(q, group_role, group)
-            if (group == 0 .or. q%phrases == PHRASES_MAX) then
-                q%is_cut = .true.
-                exit
-            end if
-            do l = 1, n
-                call terms_of_word(word%text(:word%n), languages(l), terms)
-                do k = 1, terms%count
-                    if (terms%kind(k) == WHOLE) call add_term(q, terms, k, q%group(group)%whole, &
-                        weight_of(group_role, 1.0_real32))
-                end do
-            end do
-            phrase%n = phrase%n + 1
-            phrase%unit(phrase%n) = q%group(group)%whole
-            phrase%place(phrase%n) = place
-            place = place + terms%places
+            n = n + 1
         end do
-        if (phrase%n == 1 .and. role == EXCLUDED_GROUP) q%group(q%groups)%role = EXCLUDED_GROUP
+        words = words_t()
+        phrase%role = role
+        do
+            call next_word(text, words, word)
+            if (word%n == 0) exit
+            if (role == EXCLUDED_GROUP .and. n > 1) then
+                call add_unsought(q, word%text(:word%n), unit)
+            else
+                call add_word(q, word%text(:word%n), role, unit)
+            end if
+            if (unit == 0 .or. phrase%n == GROUPS_MAX) exit
+            phrase%n = phrase%n + 1
+            phrase%unit(phrase%n) = unit
+        end do
         if (phrase%n < 2) return
+        if (q%phrases == PHRASES_MAX) then
+            q%is_cut = .true.
+            return
+        end if
         q%phrases = q%phrases + 1
         q%phrase(q%phrases) = phrase
     end subroutine add_phrase
+
+    subroutine add_unsought(q, word, unit)
+        !! A word of an excluded phrase: pages with it are no worse and no
+        !! better, but their texts are looked at.
+        type(question_t), intent(inout) :: q
+        character(len=*), intent(in) :: word
+        integer, intent(out) :: unit
+        type(terms_t) :: terms
+        integer :: languages(3), n, l, k
+        unit = 0
+        if (q%units == UNITS_MAX .or. q%terms > TERMS_IN_QUESTION - ROOM) then
+            q%is_cut = .true.
+            return
+        end if
+        q%units = q%units + 1
+        unit = q%units
+        call languages_of(q, languages, n)
+        do l = 1, n
+            call terms_of_word(word, languages(l), terms)
+            do k = 1, terms%count
+                if (terms%kind(k) == WHOLE) call add_term(q, terms%text(k) (:terms%n(k)), unit, 0.0_real32, .false.)
+            end do
+        end do
+    end subroutine add_unsought
 
 end module fortsearch_question

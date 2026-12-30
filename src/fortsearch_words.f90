@@ -52,10 +52,34 @@ contains
                 end if
             else
                 words%next = k
+                if (cp == 40 .and. start > 1) then             ! an opening bracket
+                    if (text(start - 1:start - 1) == ']') call pass_link(text, words%next)
+                end if
             end if
             words%is_paired = .false.
         end do
     end subroutine next_word
+
+    pure subroutine pass_link(text, next)
+        !! The address of a link in Markdown, [words](address), has no words of
+        !! the text. It ends at its closing bracket or before a space.
+        character(len=*), intent(in) :: text
+        integer, intent(inout) :: next
+        integer :: open
+        open = 1
+        do while (next <= len(text))
+            select case (text(next:next))
+            case (:' ')
+                return
+            case ('(')
+                open = open + 1
+            case (')')
+                open = open - 1
+            end select
+            next = next + 1
+            if (open == 0) return
+        end do
+    end subroutine pass_link
 
     pure subroutine code_point(text, k, cp)
         character(len=*), intent(in) :: text

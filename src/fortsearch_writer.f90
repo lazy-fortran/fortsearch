@@ -1,25 +1,25 @@
 module fortsearch_writer
     !! Writes an index file from its first to its last byte: pages with their
-    !! texts, then terms by rising name. What stays local comes last.
+    !! texts, then terms by rising key. What stays local comes last.
     use iso_fortran_env, only: int8, int32, int64
     use fortstd_status, only: status_t
     use fortzip_zstd, only: zstd_compress_into, zstd_bound, zstd_write_work_t
-    use fortsearch_bytes, only: bytes_t, reserve, add_byte, add_bytes, add_text, add_number, add_long
+    use fortsearch_bytes, only: bytes_t, reserve, add_bytes, add_text, add_number, add_long
     use fortsearch_columns, only: column_writer_t, column_add, column_finish
     use fortsearch_dictionary, only: dictionary_writer_t, dictionary_add, dictionary_finish
     use fortsearch_hash, only: texts_t, texts_clear, number_of, text_of
+    use fortsearch_keys, only: KEY_BYTES
     use fortsearch_layout
     use fortsearch_lists, only: list_writer_t, list_finish
-    use fortsearch_scoring, only: FIELDS
+    use fortsearch_short
     use fortsearch_sorting, only: sort_texts
     use fortsearch_storage, only: byte_sink_t
     implicit none
     private
     public :: writer_open, writer_site, writer_page, writer_text, writer_frame, writer_texts_done, &
-        writer_rare, writer_list, writer_finish
+        writer_term, writer_finish
 
     integer, parameter :: FRAME_BYTES = 16384         ! of texts, compressed together
-    integer, parameter :: RARE_BYTES = 4096
     integer, parameter :: LEVEL = 3
     integer(int64), parameter :: HELD_BYTES = 4194304
 
@@ -27,17 +27,16 @@ module fortsearch_writer
         type(status_t) :: status                       ! of the first fault. Later calls do nothing
         integer(int64) :: pages = 0
         integer(int64) :: written = 0
-        type(bytes_t) :: lengths(FIELDS)
         type(texts_t), private :: sites
         integer(int32), allocatable, private :: site(:)
         class(byte_sink_t), pointer, private :: sink => null()
         type(bytes_t), private :: held                 ! goes to the sink in large pieces
-        type(bytes_t), private :: frame, rare, table
+        type(bytes_t), private :: frame, table
         integer(int64), private :: framed = 0, frame_begin = 0      ! pages with a text, and those before the open frame
         type(column_writer_t), private :: time, language, frame_first, frame_place
-        type(dictionary_writer_t), private :: common, sparse
-        character(len=255), private :: rare_first = '', rare_last = ''
-        integer, private :: rare_first_n = 0, rare_last_n = 0
+        type(dictionary_writer_t), private :: long, sparse
+        type(short_t), private :: short                ! terms with few pages
+        character(len=KEY_BYTES), private :: short_first = ''
         type(zstd_write_work_t), allocatable, private :: work
     end type index_writer_t
 
@@ -76,17 +75,13 @@ contains
         call number_of(w%sites, key, number, is_new)
     end subroutine writer_site
 
-    subroutine writer_page(w, lengths, time, language, site)
-        !! The next page. `lengths` are levels, `time` counts minutes since 1970.
+    subroutine writer_page(w, time, language, site)
+        !! The next page. `time` counts minutes since 1970.
         type(index_writer_t), intent(inout) :: w
-        integer, intent(in) :: lengths(FIELDS), language
+        integer, intent(in) :: language
         integer(int64), intent(in) :: time
         integer(int32), intent(in) :: site
         integer(int32), allocatable :: grown(:)
-        integer :: f
-        do f = 1, FIELDS
-            call add_byte(w%lengths(f), lengths(f))
-        end do
         call column_add(w%time, time)
         call column_add(w%language, int(language, int64))
         w%pages = w%pages + 1
@@ -146,51 +141,33 @@ contains
 
     ! --- terms ----------------------------------------------------------------
 
-    subroutine writer_rare(w, term, pages, record)
-        !! A term with fewer than 128 pages.
+    subroutine writer_term(w, key, list)
+        !! The next term by rising key, with all its pages in `list`.
         type(index_writer_t), intent(inout) :: w
-        character(len=*), intent(in) :: term
-        integer(int32), intent(in) :: pages
-        integer(int8), intent(in), contiguous :: record(:)
-        integer :: shared
-        shared = 0
-        if (w%rare%n == 0) then
-            w%rare_first(:len(term)) = term
-            w%rare_first_n = len(term)
-        else
-            do shared = 0, min(len(term), w%rare_last_n) - 1
-                if (term(shared + 1:shared + 1) /= w%rare_last(shared + 1:shared + 1)) exit
-            end do
-        end if
-        call add_byte(w%rare, shared)
-        call add_byte(w%rare, len(term) - shared)
-        call add_text(w%rare, term(shared + 1:))
-        call add_number(w%rare, int(pages, int64))
-        call add_number(w%rare, size(record, kind=int64))
-        call add_bytes(w%rare, record)
-        w%rare_last(:len(term)) = term
-        w%rare_last_n = len(term)
-        if (w%rare%n >= RARE_BYTES) call close_rare(w)
-    end subroutine writer_rare
-
-    subroutine close_rare(w)
-        type(index_writer_t), intent(inout) :: w
-        if (w%rare%n == 0) return
-        call dictionary_add(w%sparse, w%rare_first(:w%rare_first_n), place_and_length(w%written, w%rare%n))
-        call writer_put(w, w%rare%b(:w%rare%n))
-        w%rare%n = 0
-    end subroutine close_rare
-
-    subroutine writer_list(w, term, list)
-        !! A term with 128 pages or more.
-        type(index_writer_t), intent(inout) :: w
-        character(len=*), intent(in) :: term
+        character(len=KEY_BYTES), intent(in) :: key
         type(list_writer_t), intent(inout) :: list
-        call dictionary_add(w%common, term, w%table%n)
-        call list_finish(list, w%written, w%table)
-        call writer_put(w, list%pages%b(:list%pages%n))
-        call writer_put(w, list%positions%b(:list%positions%n))
-    end subroutine writer_list
+        integer :: n
+        if (list%count < LONG_LIST) then
+            n = int(list%count)
+            if (w%short%terms == 0) w%short_first = key
+            call short_add(w%short, key, list%page(:n), list%impact(:n))
+            if (w%short%is_full) call close_short(w)
+            return
+        end if
+        call list_finish(list, w%written)
+        call dictionary_add(w%long, key, w%table%n)
+        call add_bytes(w%table, list%table%b(:list%table%n))
+        call writer_put(w, list%blocks%b(:list%blocks%n))
+    end subroutine writer_term
+
+    subroutine close_short(w)
+        type(index_writer_t), intent(inout) :: w
+        type(bytes_t) :: a
+        if (w%short%terms == 0) return
+        call short_write(w%short, a)
+        call dictionary_add(w%sparse, w%short_first, place_and_length(w%written, a%n))
+        call writer_put(w, a%b(:a%n))
+    end subroutine close_short
 
     ! --- the part that stays local ----------------------------------------------
 
@@ -198,15 +175,10 @@ contains
         type(index_writer_t), intent(inout) :: w
         type(bytes_t) :: top
         integer(int64) :: places(SECTIONS + 1), first
-        integer :: f, k
-        call close_rare(w)
+        integer :: k
+        call close_short(w)
         first = w%written
-        do f = 1, FIELDS
-            if (w%pages > 0) call add_bytes(top, w%lengths(f)%b(:w%lengths(f)%n))
-            w%lengths(f)%n = 0
-        end do
-        places(SECTION_LENGTHS) = 0
-        places(SECTION_TIME) = top%n
+        places(SECTION_TIME) = 0
         call column_finish(w%time, top)
         places(SECTION_LANGUAGE) = top%n
         call column_finish(w%language, top)
@@ -216,8 +188,8 @@ contains
         call column_finish(w%frame_first, top)
         places(SECTION_FRAME_PLACE) = top%n
         call column_finish(w%frame_place, top)
-        places(SECTION_COMMON) = top%n
-        call dictionary_finish(w%common, w%table%n, top)
+        places(SECTION_LONG) = top%n
+        call dictionary_finish(w%long, w%table%n, top)
         places(SECTION_TABLES) = top%n
         if (w%table%n > 0) call add_bytes(top, w%table%b(:w%table%n))
         places(SECTION_SPARSE) = top%n

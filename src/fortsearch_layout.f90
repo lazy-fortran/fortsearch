@@ -7,18 +7,17 @@ module fortsearch_layout
     private
     public :: place_and_length, place_of_block, length_of_block, site_key, address_host, add_record, read_record
 
-    integer, parameter, public :: SECTIONS = 10
-    integer, parameter, public :: SECTION_LENGTHS = 1, SECTION_TIME = 2, SECTION_LANGUAGE = 3, SECTION_SITE = 4, &
-        SECTION_SITES = 5, SECTION_FRAME_FIRST = 6, SECTION_FRAME_PLACE = 7, SECTION_COMMON = 8, SECTION_TABLES = 9, &
-        SECTION_SPARSE = 10
-    character(len=8), parameter, public :: MAGIC = 'fsearch1'
+    integer, parameter, public :: SECTIONS = 9
+    integer, parameter, public :: SECTION_TIME = 1, SECTION_LANGUAGE = 2, SECTION_SITE = 3, SECTION_SITES = 4, &
+        SECTION_FRAME_FIRST = 5, SECTION_FRAME_PLACE = 6, SECTION_LONG = 7, SECTION_TABLES = 8, SECTION_SPARSE = 9
+    character(len=8), parameter, public :: MAGIC = 'fsearch2'
     integer(int64), parameter, public :: FOOTER_BYTES = 8 * (SECTIONS + 3) + len(MAGIC)
 
     integer, parameter, public :: IDENTITY_BYTES = 32
 
     type, public :: record_t
         !! Where the parts of a record lie in its bytes: from first + 1 to last.
-        integer(int64) :: address(2) = 0, title(2) = 0, identity(2) = 0, body(2) = 0
+        integer(int64) :: address(2) = 0, title(2) = 0, headings(2) = 0, identity(2) = 0, body(2) = 0
         integer(int64) :: time = 0, language = 0
     end type record_t
 
@@ -85,16 +84,17 @@ contains
         end do
     end subroutine site_key
 
-    subroutine add_record(a, address, title, identity, time, language, body)
+    subroutine add_record(a, address, title, headings, identity, time, language, body)
         !! What a hit shows. `identity` is the hash of the page.
         type(bytes_t), intent(inout) :: a
-        character(len=*), intent(in) :: address, title, identity, body
+        character(len=*), intent(in) :: address, title, headings, identity, body
         integer(int64), intent(in) :: time
         integer, intent(in) :: language
         call add_number(a, max(time, 0_int64))
         call add_number(a, int(language, int64))
         call add_piece(a, address)
         call add_piece(a, title)
+        call add_piece(a, headings)
         call add_piece(a, identity)
         call add_piece(a, body)
     end subroutine add_record
@@ -117,6 +117,7 @@ contains
         ok = record%time >= 0 .and. record%language >= 0 .and. record%language <= 676
         if (ok) call read_piece(b, place, record%address, ok)
         if (ok) call read_piece(b, place, record%title, ok)
+        if (ok) call read_piece(b, place, record%headings, ok)
         if (ok) call read_piece(b, place, record%identity, ok)
         if (ok) call read_piece(b, place, record%body, ok)
     end subroutine read_record

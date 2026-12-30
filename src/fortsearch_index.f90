@@ -9,20 +9,18 @@ module fortsearch_index
     use fortsearch_layout
     use fortsearch_lists, only: blocks_t, blocks_read
     use fortsearch_packing, only: PACK_MAX
-    use fortsearch_scoring, only: FIELDS
     use fortsearch_storage, only: block_reader_t, range_t, NAME_MAX
     implicit none
     private
-    public :: index_open, index_open_bytes, index_close, index_remove, index_list, index_rare_block, index_frame, is_removed
+    public :: index_open, index_open_bytes, index_close, index_remove, index_list, index_short_block, index_frame, is_removed
 
     type, public :: index_t
         character(len=NAME_MAX) :: name = ''
         integer(int64) :: pages = 0
         integer(int64) :: blocks_bytes = 0                          ! what may be missing locally
         integer(int8), pointer, contiguous :: top(:) => null()      ! what may not
-        integer(int8), pointer, contiguous :: lengths(:, :) => null()
         type(column_t) :: time, language, site, frame_first, frame_place
-        type(dictionary_t) :: sites, common, sparse
+        type(dictionary_t) :: sites, long, sparse
         integer(int64) :: tables = 0
         integer(int64) :: section(SECTIONS + 1) = 0
         integer(int64), allocatable :: removed(:)                   ! a bit for each page
@@ -50,8 +48,10 @@ contains
         call reader%read(range, footer, status)
         if (.not. status%ok()) return
         first = long_at(footer, 8_int64)
-        if (first < 0 .or. first > file_bytes - FOOTER_BYTES .or. .not. text_equal(footer, FOOTER_BYTES - 8, MAGIC)) then
-            status = status_fail(STD_ERR_FORMAT, 'no index file: '//trim(name))
+        call check_magic(footer, name, status)
+        if (.not. status%ok()) return
+        if (first < 0 .or. first > file_bytes - FOOTER_BYTES) then
+            status = status_fail(STD_ERR_FORMAT, 'index file is damaged: '//trim(name))
             return
         end if
         range(1)%first = first
@@ -74,10 +74,11 @@ contains
         integer(int64) :: footer
         integer :: k
         logical :: ok
+        call check_magic(top, name, status)
+        if (.not. status%ok()) return
         status = status_fail(STD_ERR_FORMAT, 'index file is damaged: '//trim(name))
         footer = size(top, kind=int64) - FOOTER_BYTES
         if (footer < 0) return
-        if (.not. text_equal(top, footer + FOOTER_BYTES - 8, MAGIC)) return
         index%name = name
         index%top => top
         index%pages = long_at(top, footer)
@@ -88,8 +89,6 @@ contains
         if (index%section(1) /= 0 .or. index%section(SECTIONS + 1) /= footer) return
         if (any(index%section(2:) < index%section(:SECTIONS))) return
         if (index%pages < 0 .or. index%pages >= huge(0_int32)) return
-        if (index%section(2) /= FIELDS * index%pages) return
-        index%lengths(0:index%pages - 1, 1:FIELDS) => top(1:FIELDS * index%pages)
         index%tables = index%section(SECTION_TABLES)
         ok = .true.
         call open_column(index, SECTION_TIME, index%pages, index%time, ok)
@@ -98,10 +97,28 @@ contains
         call open_column(index, SECTION_FRAME_FIRST, -1_int64, index%frame_first, ok)
         call open_column(index, SECTION_FRAME_PLACE, index%frame_first%count, index%frame_place, ok)
         call open_dictionary(index, SECTION_SITES, index%sites, ok)
-        call open_dictionary(index, SECTION_COMMON, index%common, ok)
+        call open_dictionary(index, SECTION_LONG, index%long, ok)
         call open_dictionary(index, SECTION_SPARSE, index%sparse, ok)
         if (ok) status = status_t()
     end subroutine index_open_bytes
+
+    subroutine check_magic(bytes, name, status)
+        !! The last 8 bytes name the version of the format.
+        integer(int8), intent(in), contiguous :: bytes(:)
+        character(len=*), intent(in) :: name
+        type(status_t), intent(out) :: status
+        integer(int64) :: place
+        integer :: n
+        place = size(bytes, kind=int64) - len(MAGIC)
+        n = len(MAGIC) - 1
+        if (text_equal(bytes, place, MAGIC)) return
+        if (text_equal(bytes, place, MAGIC(:n))) then
+            status = status_fail(STD_ERR_FORMAT, 'index file has another version of the format and has to be built again: '// &
+                trim(name))
+        else
+            status = status_fail(STD_ERR_FORMAT, 'no index file: '//trim(name))
+        end if
+    end subroutine check_magic
 
     subroutine open_column(index, section, expected, column, ok)
         type(index_t), intent(in) :: index
@@ -128,7 +145,7 @@ contains
     subroutine index_close(index)
         type(index_t), intent(inout) :: index
         if (index%is_owner .and. associated(index%top)) deallocate (index%top)
-        nullify (index%top, index%lengths)
+        nullify (index%top)
         index%is_owner = .false.
         index%pages = 0
         if (allocated(index%removed)) deallocate (index%removed)
@@ -154,7 +171,7 @@ contains
     end function is_removed
 
     subroutine index_list(index, term, blocks, found, ok)
-        !! The blocks of a term that occurs in 128 pages or more.
+        !! The blocks of a term that occurs in 2048 pages or more.
         type(index_t), intent(in) :: index
         character(len=*), intent(in) :: term
         type(blocks_t), intent(inout) :: blocks
@@ -163,7 +180,7 @@ contains
         integer(int64) :: next, last
         found = .false.
         ok = .true.
-        call dictionary_find(index%top, index%common, term, entry, next)
+        call dictionary_find(index%top, index%long, term, entry, next)
         if (entry%number == 0) return
         if (entry%key(:entry%n) /= term .or. entry%n /= len(term)) return
         found = .true.
@@ -172,11 +189,11 @@ contains
         if (.not. ok) return
         call blocks_read(index%top, index%tables + entry%value, index%tables + next, index%pages, blocks, ok)
         if (.not. ok) return
-        ok = blocks%positions_place(blocks%n) + blocks%positions_length(blocks%n) <= index%blocks_bytes
+        ok = blocks%place(blocks%n) + blocks%length(blocks%n) <= index%blocks_bytes
     end subroutine index_list
 
-    subroutine index_rare_block(index, term, place, length)
-        !! The only block that can have the record of a rare term. Length 0 if there is none.
+    subroutine index_short_block(index, term, place, length)
+        !! The only block that can have the record of a term with fewer pages. Length 0 if there is none.
         type(index_t), intent(in) :: index
         character(len=*), intent(in) :: term
         integer(int64), intent(out) :: place, length
@@ -189,7 +206,7 @@ contains
         place = place_of_block(entry%value)
         length = length_of_block(entry%value)
         if (place + length > index%blocks_bytes) length = 0
-    end subroutine index_rare_block
+    end subroutine index_short_block
 
     subroutine index_frame(index, page, place, length, first, behind, ok)
         !! The compressed texts among which is that of the page, the first page

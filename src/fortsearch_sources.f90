@@ -1,42 +1,47 @@
 module fortsearch_sources
-    !! What an index file says about a question without its blocks: where each
-    !! term may occur, and the largest score of each cell. A cell are 128 pages
-    !! that follow each other, no more than a block of a list spans.
-    use iso_fortran_env, only: int8, int32, int64, real32
-    use fortsearch_bytes, only: read_number
+    !! What an index file says about a question before its blocks are read:
+    !! where each term may occur, and the largest score of the pages with a
+    !! block. A cell are some pages that follow each other.
+    use iso_fortran_env, only: int8, int32, int64
     use fortsearch_columns, only: column_range
-    use fortsearch_dictionary, only: dictionary_find, dictionary_next, entry_t
-    use fortsearch_index, only: index_t, index_list, index_rare_block
+    use fortsearch_dictionary, only: dictionary_find, entry_t
+    use fortsearch_index, only: index_t, index_list, index_short_block
+    use fortsearch_keys, only: KEY_BYTES, key_of
     use fortsearch_lists, only: blocks_t
     use fortsearch_packing, only: PACK_MAX
-    use fortsearch_postings, only: block_t, block_reserve, read_posting
+    use fortsearch_postings, only: postings_t, read_pages, BLOCK_MAX
     use fortsearch_question
-    use fortsearch_scoring, only: scorer_t, block_impacts, FIELDS, BLOCK_MAX, IMPACT_LEVELS
+    use fortsearch_short, only: short_t, short_read, short_place
     implicit none
     private
-    public :: source_open, source_filter, source_totals, source_rare, source_possible, block_with, block_bound, meets_groups
+    public :: source_open, source_filter, source_bounds, source_short, source_unpack, source_know, first_block, meets_groups
 
-    integer, parameter, public :: NO_TERM = 0, IN_BLOCKS = 1, MAYBE_RARE = 2, RARE = 3     ! kinds
+    integer, parameter, public :: NO_TERM = 0, IN_BLOCKS = 1, MAYBE_SHORT = 2             ! kinds
     integer, parameter, public :: NO_PAGE = 0, SOME_PAGES = 1, ALL_PAGES = 2               ! of a cell pass the filter
-    integer, parameter, public :: CELL = PACK_MAX
+    integer, parameter :: CELLS_WANTED = 65536
+    integer(int32), parameter :: NEVER = -huge(0_int32) / 2
 
     type, public :: source_term_t
         integer :: kind = NO_TERM
+        character(len=KEY_BYTES) :: key = ''
+        logical :: is_excluded = .false.
         type(blocks_t) :: blocks
-        logical, allocatable :: needed(:)                ! blocks
-        integer(int64), allocatable :: at(:), positions_at(:)    ! where they are in the bytes that were read
-        integer(int64) :: rare_place = 0, rare_length = 0, rare_at = 0
-        type(block_t), allocatable :: rare               ! its few pages
-        real(real32) :: rare_impact(BLOCK_MAX) = 0
+        integer(int8), allocatable :: round(:)           ! in which each block was read, 0 if it was not
+        integer(int64), allocatable :: at(:)             ! where it is in the bytes of this round
+        integer(int32), allocatable :: possible(:)       ! largest score of a page with a posting in the block
+        integer(int64) :: short_place = 0, short_length = 0, short_at = 0
+        ! The pages of the first `known` blocks, each from (k - 1) * 128 + 1 on: all of a short list, upper layers of a long one.
+        integer :: known = 0, to_know = 0
+        integer(int32), allocatable :: page(:), impact(:)
     end type source_term_t
 
     type, public :: source_t
-        integer :: cells = 0
-        type(source_term_t) :: term(TERMS_IN_QUESTION)
-        integer(int8), allocatable :: passes(:)          ! by the filter, for each cell from 0
-        integer(int32), allocatable :: total(:)          ! largest score
-        logical, allocatable :: live(:)                  ! cells that may have a result
-        logical, allocatable :: planned(:)               ! by what was known before the first round
+        integer :: cells = 0, shift = 7                  ! a cell has 2**shift pages
+        type(source_term_t), allocatable :: term(:)      ! of the question
+        integer(int8), allocatable :: passes(:)          ! by the filter, for each group of 128 pages from 0
+        logical :: has_filter = .false.
+        integer(int32), allocatable :: total(:)          ! largest score of a cell, or less than 1 if it has no result
+        integer(int32), allocatable :: best(:, :)        ! by cell and term, or -1
         integer(int64) :: site_first(SITES_MAX) = 0, site_last(SITES_MAX) = -1
     end type source_t
 
@@ -48,22 +53,29 @@ contains
         type(question_t), intent(in) :: q
         logical, intent(out) :: ok
         logical :: found
-        integer :: t
+        integer :: t, n
         ok = .true.
-        s%cells = int((index%pages + CELL - 1) / CELL)
+        s%shift = 7
+        do while (shiftr(index%pages, s%shift) >= CELLS_WANTED)
+            s%shift = s%shift + 1
+        end do
+        s%cells = int(shiftr(index%pages - 1, s%shift)) + 1
+        allocate (s%term(q%terms))
         do t = 1, q%terms
-            associate (term => s%term(t), text => q%term(t)%text(:q%term(t)%n))
-                term%kind = NO_TERM
-                call index_list(index, text, term%blocks, found, ok)
+            if (.not. q%term(t)%is_sought) cycle
+            associate (term => s%term(t))
+                term%key = key_of(q%term(t)%text(:q%term(t)%n))
+                term%is_excluded = q%group(group_of(q, q%term(t)%unit))%role == EXCLUDED_GROUP
+                call index_list(index, term%key, term%blocks, found, ok)
                 if (.not. ok) return
                 if (found) then
                     term%kind = IN_BLOCKS
-                    if (allocated(term%needed)) deallocate (term%needed, term%at, term%positions_at)
-                    allocate (term%needed(term%blocks%n), source=.false.)
-                    allocate (term%at(term%blocks%n), term%positions_at(term%blocks%n))
+                    n = term%blocks%n
+                    allocate (term%round(n), source=0_int8)
+                    allocate (term%at(n), term%possible(n))
                 else
-                    call index_rare_block(index, text, term%rare_place, term%rare_length)
-                    if (term%rare_length > 0) term%kind = MAYBE_RARE
+                    call index_short_block(index, term%key, term%short_place, term%short_length)
+                    if (term%short_length > 0) term%kind = MAYBE_SHORT
                 end if
             end associate
         end do
@@ -72,40 +84,43 @@ contains
     ! --- filter -----------------------------------------------------------------
 
     subroutine source_filter(s, index, q, ok)
-        !! Site, language and time by the smallest and largest value in a cell.
+        !! Site, language and time by the smallest and largest value of 128 pages.
         type(source_t), intent(inout) :: s
         type(index_t), intent(in) :: index
         type(question_t), intent(in) :: q
         logical, intent(out) :: ok
-        integer(int64) :: c, low, high, place, k
+        integer(int64) :: g, groups, low, high, place, k
         integer :: state
         ok = .true.
-        if (allocated(s%passes)) deallocate (s%passes)
-        allocate (s%passes(0:max(s%cells, 1) - 1), source=int(ALL_PAGES, int8))
+        s%has_filter = q%language /= 0 .or. q%after > 0 .or. q%before < huge(0_int64) .or. q%sites > 0 .or. &
+            allocated(index%removed)
+        if (.not. s%has_filter) return
+        groups = (index%pages + PACK_MAX - 1) / PACK_MAX
+        allocate (s%passes(0:max(groups, 1_int64) - 1), source=int(ALL_PAGES, int8))
         do k = 1, q%sites
             call site_range(index, q%site(k) (:q%site_n(k)), s%site_first(k), s%site_last(k))
         end do
-        do c = 0, s%cells - 1
+        do g = 0, groups - 1
             state = ALL_PAGES
             if (q%language /= 0) then
-                call column_range(index%top, index%language, c, low, high, place)
+                call column_range(index%top, index%language, g, low, high, place)
                 ok = ok .and. low >= 0
                 state = min(state, inside(low, high, int(q%language, int64), int(q%language, int64)))
             end if
             if (state > NO_PAGE .and. (q%after > 0 .or. q%before < huge(0_int64))) then
-                call column_range(index%top, index%time, c, low, high, place)
+                call column_range(index%top, index%time, g, low, high, place)
                 ok = ok .and. low >= 0
                 state = min(state, inside(low, high, first_minute(q%after), first_minute(q%before) - 1))
             end if
             if (state > NO_PAGE .and. q%sites > 0) then
-                call column_range(index%top, index%site, c, low, high, place)
+                call column_range(index%top, index%site, g, low, high, place)
                 ok = ok .and. low >= 0
                 state = min(state, best_site(s, q%sites, low, high))
             end if
             if (allocated(index%removed)) then
-                if (state == ALL_PAGES .and. any(index%removed(2 * c:min(2 * c + 1, index%pages / 64)) /= 0)) state = SOME_PAGES
+                if (state == ALL_PAGES .and. any(index%removed(2 * g:min(2 * g + 1, index%pages / 64)) /= 0)) state = SOME_PAGES
             end if
-            s%passes(c) = int(state, int8)
+            s%passes(g) = int(state, int8)
         end do
     end subroutine source_filter
 
@@ -153,57 +168,92 @@ contains
 
     ! --- largest scores -----------------------------------------------------------
 
-    pure integer(int32) function block_bound(factor, best)
-        !! No score is larger if the impact is at most best / 255.
-        real(real32), intent(in) :: factor
-        integer(int32), intent(in) :: best
-        block_bound = 0
-        if (factor > 0) block_bound = int(factor * (real(best, real32) / IMPACT_LEVELS), int32) + 8
-    end function block_bound
-
-    subroutine source_totals(s, q, factor, threshold, rare_everywhere)
-        !! The largest score of each cell, and which cells may have a result:
-        !! those that reach the threshold and may have all that is required.
-        !! `factor(t)` is weight and idf of term t. Without `rare_everywhere`
-        !! terms that may be rare are left out.
+    subroutine source_bounds(s, q, score)
         type(source_t), intent(inout) :: s
         type(question_t), intent(in) :: q
-        real(real32), intent(in) :: factor(:)
-        integer(int32), intent(in) :: threshold
-        logical, intent(in) :: rare_everywhere
-        integer(int64), allocatable :: units(:)
-        integer(int64) :: everywhere
+        integer(int32), intent(in) :: score(0:, :)
+        call find_totals(s, q, score)
+        call find_possible(s, q, score)
+    end subroutine source_bounds
+
+    subroutine find_totals(s, q, score)
+        !! `best`, and `total` if the cell may have all that is required. Terms
+        !! of which nothing is known yet are taken for present and count 0.
+        type(source_t), intent(inout) :: s
+        type(question_t), intent(in) :: q
+        integer(int32), intent(in) :: score(0:, :)               ! by level of the impact and term
+        integer(int64) :: units, everywhere
         integer(int32) :: bound
-        integer :: t, c
-        logical :: has_conditions
-        has_conditions = any(q%group(:q%groups)%role == REQUIRED_GROUP)
-        if (allocated(s%total)) deallocate (s%total, s%live)
-        allocate (s%total(0:max(s%cells, 1) - 1), source=0_int32)
-        allocate (s%live(0:max(s%cells, 1) - 1), source=.false.)
-        allocate (units(0:merge(max(s%cells, 1) - 1, 0, has_conditions)), source=0_int64)
+        integer :: t, k, l, c, i
+        if (.not. allocated(s%best)) allocate (s%best(0:max(s%cells, 1) - 1, q%terms))
+        s%best = -1
         everywhere = 0
         do t = 1, q%terms
-            if (q%group(group_of(q, q%term(t)%unit))%role == EXCLUDED_GROUP) cycle
-            select case (s%term(t)%kind)
-            case (IN_BLOCKS)
-                call add_blocks(s, s%term(t)%blocks, factor(t), q%term(t)%unit, has_conditions, units)
-            case (MAYBE_RARE)
-                if (.not. rare_everywhere) cycle
-                everywhere = ibset(everywhere, q%term(t)%unit)
-                s%total = s%total + block_bound(factor(t), IMPACT_LEVELS)
-            case (RARE)
-                call add_rare(s, s%term(t), factor(t), q%term(t)%unit, has_conditions, units)
-            end select
+            if (s%term(t)%kind == MAYBE_SHORT) everywhere = ibset(everywhere, q%term(t)%unit)
+            if (s%term(t)%kind /= IN_BLOCKS) cycle
+            associate (term => s%term(t), blocks => s%term(t)%blocks)
+                do k = 1, term%known
+                    do i = (k - 1) * BLOCK_MAX + 1, (k - 1) * BLOCK_MAX + blocks%count(k)
+                        c = shiftr(term%page(i), s%shift)
+                        s%best(c, t) = max(s%best(c, t), score(term%impact(i), t))
+                    end do
+                end do
+                do k = term%known + 1, blocks%n
+                    bound = score(blocks%best(k), t)
+                    c = shiftr(blocks%first(k), s%shift)
+                    l = shiftr(blocks%last(k), s%shift)
+                    s%best(c:l, t) = max(s%best(c:l, t), bound)
+                end do
+            end associate
         end do
-        bound = max(threshold, 1_int32)
+        if (allocated(s%total)) deallocate (s%total)
+        allocate (s%total(0:max(s%cells, 1) - 1), source=0_int32)
+        do t = 1, q%terms
+            s%total = s%total + max(s%best(:, t), 0)
+        end do
+        if (any(q%group(:q%groups)%role == REQUIRED_GROUP)) then
+            do c = 0, s%cells - 1
+                units = everywhere
+                do t = 1, q%terms
+                    if (s%best(c, t) >= 0) units = ibset(units, q%term(t)%unit)
+                end do
+                if (.not. meets_groups(q, units, .true.)) s%total(c) = NEVER
+            end do
+        end if
+        if (s%has_filter) call drop_filtered(s)
+    end subroutine find_totals
+
+    subroutine drop_filtered(s)
+        type(source_t), intent(inout) :: s
+        integer :: c, first, last
         do c = 0, s%cells - 1
-            s%live(c) = s%total(c) >= bound .and. s%passes(c) /= NO_PAGE
+            first = shiftl(c, s%shift - 7)
+            last = min(shiftl(c + 1, s%shift - 7), size(s%passes)) - 1
+            if (all(s%passes(first:last) == NO_PAGE)) s%total(c) = NEVER
         end do
-        if (.not. has_conditions) return
-        do c = 0, s%cells - 1
-            if (s%live(c)) s%live(c) = meets_groups(q, ior(units(c), everywhere), .true.)
+    end subroutine drop_filtered
+
+    subroutine find_possible(s, q, score)
+        !! For each block the largest score of a page in it, by its own bound
+        !! and those of the other terms in its cells.
+        type(source_t), intent(inout) :: s
+        type(question_t), intent(in) :: q
+        integer(int32), intent(in) :: score(0:, :)
+        integer(int32), allocatable :: others(:)
+        integer(int32) :: most
+        integer :: t, k
+        allocate (others(0:size(s%total) - 1))
+        do t = 1, q%terms
+            if (s%term(t)%kind /= IN_BLOCKS) cycle
+            others = s%total - max(s%best(:, t), 0)
+            associate (term => s%term(t), blocks => s%term(t)%blocks)
+                do k = 1, blocks%n
+                    most = maxval(others(shiftr(blocks%first(k), s%shift):shiftr(blocks%last(k), s%shift)))
+                    term%possible(k) = max(most + score(blocks%best(k), t), 0)
+                end do
+            end associate
         end do
-    end subroutine source_totals
+    end subroutine find_possible
 
     pure integer function group_of(q, unit) result(group)
         type(question_t), intent(in) :: q
@@ -212,61 +262,8 @@ contains
             if (q%group(group)%whole == unit) return
             if (unit >= q%group(group)%first_part .and. unit <= q%group(group)%last_part) return
         end do
+        group = max(group, 1)
     end function group_of
-
-    pure subroutine add_blocks(s, blocks, factor, unit, has_conditions, units)
-        type(source_t), intent(inout) :: s
-        type(blocks_t), intent(in) :: blocks
-        real(real32), intent(in) :: factor
-        integer, intent(in) :: unit
-        logical, intent(in) :: has_conditions
-        integer(int64), intent(inout) :: units(0:)
-        integer(int32) :: bound, best
-        integer :: k, c, first, last
-        first = 0
-        c = -1
-        best = 0
-        do k = 1, blocks%n
-            ! Two blocks can meet in a cell. It gets the larger of their bounds.
-            last = blocks%last(k) / CELL
-            bound = block_bound(factor, blocks%best(k))
-            if (first == c) then
-                if (bound > best) s%total(c) = s%total(c) + bound - best
-                best = max(best, bound)
-                first = first + 1
-            end if
-            if (last >= first) then
-                s%total(first:last) = s%total(first:last) + bound
-                if (has_conditions) units(first:last) = ibset(units(first:last), unit)
-                best = bound
-            end if
-            c = last
-            first = (blocks%last(k) + 1) / CELL
-        end do
-    end subroutine add_blocks
-
-    pure subroutine add_rare(s, term, factor, unit, has_conditions, units)
-        type(source_t), intent(inout) :: s
-        type(source_term_t), intent(in) :: term
-        real(real32), intent(in) :: factor
-        integer, intent(in) :: unit
-        logical, intent(in) :: has_conditions
-        integer(int64), intent(inout) :: units(0:)
-        integer(int32) :: best, bound
-        integer :: k, c, before
-        before = -1
-        best = 0
-        do k = 1, term%rare%postings%n
-            c = term%rare%postings%page(k) / CELL
-            bound = 0
-            if (factor > 0) bound = int(factor * term%rare_impact(k), int32) + 1
-            if (c /= before) best = 0
-            if (bound > best) s%total(c) = s%total(c) + bound - best
-            best = max(best, bound)
-            if (has_conditions) units(c) = ibset(units(c), unit)
-            before = c
-        end do
-    end subroutine add_rare
 
     pure logical function meets_groups(q, units, ignore_excluded)
         !! Whether a page with these units has all that is required and nothing excluded.
@@ -294,123 +291,97 @@ contains
         end do
     end function meets_groups
 
-    subroutine source_possible(s, q, page, factor, units, bound)
-        !! For a page: units and largest score by terms in blocks.
-        type(source_t), intent(in) :: s
-        type(question_t), intent(in) :: q
-        integer(int32), intent(in) :: page
-        real(real32), intent(in) :: factor(:)
-        integer(int64), intent(out) :: units
-        integer(int32), intent(out) :: bound
-        integer :: t, k
-        units = 0
-        bound = 0
-        do t = 1, q%terms
-            if (s%term(t)%kind /= IN_BLOCKS) cycle
-            k = block_with(s%term(t)%blocks, page)
-            if (k == 0) cycle
-            units = ibset(units, q%term(t)%unit)
-            bound = bound + block_bound(factor(t), s%term(t)%blocks%best(k))
-        end do
-    end subroutine source_possible
+    ! --- blocks -----------------------------------------------------------------------
 
-    pure integer function block_with(blocks, page) result(k)
-        !! The block that may have the page, or 0.
-        type(blocks_t), intent(in) :: blocks
+    pure integer function first_block(term, layer, page) result(k)
+        !! The first one of the layer that ends at this page or behind it.
+        type(source_term_t), intent(in) :: term
+        integer, intent(in) :: layer
         integer(int32), intent(in) :: page
-        integer :: low, middle
-        low = 0
-        k = blocks%n + 1
-        do while (k - low > 1)
-            middle = (low + k) / 2
-            if (blocks%last(middle) >= page) then
-                k = middle
+        integer :: high, middle
+        k = term%blocks%begin(layer)
+        high = term%blocks%begin(layer + 1)
+        do while (k < high)
+            middle = (k + high) / 2
+            if (term%blocks%last(middle) < page) then
+                k = middle + 1
             else
-                low = middle
+                high = middle
             end if
         end do
-        if (k > blocks%n) k = 0
-    end function block_with
+    end function first_block
 
-    ! --- rare terms -----------------------------------------------------------------
-
-    subroutine source_rare(s, t, index, scorer, text, bytes, ok)
-        !! Looks for the term in the block that would have it.
-        type(source_t), intent(inout) :: s
-        integer, intent(in) :: t
-        type(index_t), intent(in) :: index
-        type(scorer_t), intent(in) :: scorer
-        character(len=*), intent(in) :: text
+    subroutine source_unpack(term, k, bytes, postings, ok)
+        !! Block k of a term. `bytes` are those of its round.
+        type(source_term_t), intent(in) :: term
+        integer, intent(in) :: k
         integer(int8), intent(in), contiguous :: bytes(:)
-        logical, intent(out) :: ok
-        integer(int64) :: place, pages, length
-        logical :: found
-        call rare_find(bytes, text, place, pages, length, found, ok)
-        s%term(t)%kind = NO_TERM
-        if (.not. ok .or. .not. found) return
-        s%term(t)%kind = RARE
-        if (.not. allocated(s%term(t)%rare)) allocate (s%term(t)%rare)
-        call rare_read(bytes(place + 1:place + length), int(pages), int(index%pages), s%term(t)%rare, ok)
-        if (ok) call block_impacts(scorer, index%lengths, s%term(t)%rare%postings, s%term(t)%rare_impact)
-    end subroutine source_rare
-
-    pure subroutine rare_find(bytes, text, at, pages, length, found, ok)
-        integer(int8), intent(in), contiguous :: bytes(:)
-        character(len=*), intent(in) :: text
-        integer(int64), intent(out) :: at, pages, length
-        logical, intent(out) :: found, ok
-        integer(int64) :: place
-        character(len=255) :: key
-        integer :: shared, n, k
-        found = .false.
-        ok = .false.
-        place = 0
-        n = 0
-        do while (place + 2 <= size(bytes, kind=int64))
-            shared = iand(int(bytes(place + 1)), 255)
-            k = iand(int(bytes(place + 2)), 255)
-            place = place + 2
-            if (shared > n .or. shared + k > len(key) .or. place + k > size(bytes, kind=int64)) return
-            n = shared + k
-            do k = shared + 1, n
-                key(k:k) = char(iand(int(bytes(place + k - shared)), 255))
-            end do
-            place = place + n - shared
-            call read_number(bytes, place, pages)
-            call read_number(bytes, place, length)
-            if (pages < 1 .or. pages >= BLOCK_MAX .or. length < 0 .or. length > size(bytes, kind=int64) - place) return
-            at = place
-            found = n == len(text)
-            if (found) found = key(:n) == text
-            ok = found
-            if (found) return
-            place = place + length
-        end do
-        ok = place == size(bytes, kind=int64)
-    end subroutine rare_find
-
-    subroutine rare_read(bytes, pages, pages_in_file, block, ok)
-        integer(int8), intent(in), contiguous :: bytes(:)
-        integer, intent(in) :: pages, pages_in_file
-        type(block_t), intent(inout) :: block
+        type(postings_t), intent(inout) :: postings
         logical, intent(out) :: ok
         integer(int64) :: place
-        integer(int32) :: before
-        integer :: k, f
-        call block_reserve(block)
-        block%postings%n = 0
-        block%first(1) = 1
-        place = 0
-        before = -1
-        do k = 1, pages
-            call read_posting(bytes, place, block, before, ok)
+        place = term%at(k)
+        call read_pages(bytes, place, term%blocks%first(k) - 1, int(term%blocks%count(k)), postings, ok)
+        if (ok) ok = postings%page(postings%n) == term%blocks%last(k)
+        if (.not. ok) postings%n = 0
+    end subroutine source_unpack
+
+    subroutine source_know(term, blocks, bytes, ok)
+        !! Unpacks the first blocks for good.
+        type(source_term_t), intent(inout) :: term
+        integer, intent(in) :: blocks
+        integer(int8), intent(in), contiguous :: bytes(:)
+        logical, intent(out) :: ok
+        type(postings_t) :: postings
+        integer :: k, begin
+        ok = .true.
+        allocate (term%page(blocks * BLOCK_MAX), term%impact(blocks * BLOCK_MAX))
+        do k = 1, blocks
+            call source_unpack(term, k, bytes, postings, ok)
             if (.not. ok) return
-            before = block%postings%page(k)
+            begin = (k - 1) * BLOCK_MAX
+            term%page(begin + 1:begin + postings%n) = postings%page(:postings%n)
+            term%impact(begin + 1:begin + postings%n) = postings%impact(:postings%n)
         end do
-        do f = 1, FIELDS
-            block%postings%has(f) = any(block%postings%level(:pages, f) > 0)
-        end do
-        ok = before < pages_in_file
-    end subroutine rare_read
+        term%known = blocks
+    end subroutine source_know
+
+    ! --- short lists ----------------------------------------------------------------
+
+    subroutine source_short(term, index, bytes, ok)
+        !! Looks for the term in the block that would have it. Its pages get
+        !! blocks in memory as those of a long list have them in the file.
+        type(source_term_t), intent(inout) :: term
+        type(index_t), intent(in) :: index
+        integer(int8), intent(in), contiguous :: bytes(:)
+        logical, intent(out) :: ok
+        type(short_t), allocatable :: short
+        integer :: k, n, t, pages
+        allocate (short)
+        call short_read(bytes, index%pages, short, ok)
+        t = short_place(short, term%key)
+        term%kind = NO_TERM
+        if (.not. ok .or. t == 0) return
+        term%kind = IN_BLOCKS
+        term%page = short%page(short%begin(t) + 1:short%begin(t + 1))
+        term%impact = short%impact(short%begin(t) + 1:short%begin(t + 1))
+        pages = size(term%page)
+        associate (blocks => term%blocks)
+            blocks%pages = pages
+            blocks%n = (pages + BLOCK_MAX - 1) / BLOCK_MAX
+            term%known = blocks%n
+            blocks%begin(1) = 1
+            blocks%begin(2:) = blocks%n + 1
+            allocate (blocks%first(blocks%n), blocks%last(blocks%n), blocks%best(blocks%n), blocks%count(blocks%n))
+            allocate (term%possible(blocks%n))
+            allocate (term%round(blocks%n), source=1_int8)
+            do k = 1, blocks%n
+                n = min(pages, k * BLOCK_MAX)
+                blocks%first(k) = term%page((k - 1) * BLOCK_MAX + 1)
+                blocks%last(k) = term%page(n)
+                blocks%count(k) = n - (k - 1) * BLOCK_MAX
+                blocks%best(k) = maxval(term%impact((k - 1) * BLOCK_MAX + 1:n))
+            end do
+        end associate
+    end subroutine source_short
 
 end module fortsearch_sources

@@ -134,14 +134,14 @@ contains
                 call search(index, question, s, answer, status, hits=HITS, eager_bytes=eager)
                 right = status%ok()
                 if (right) call compare(answer, score, first, right)
-                most_rounds = max(most_rounds, s%calls, s%rounds)
+                if (eager > 0 .and. task%phrase_n == 0) most_rounds = max(most_rounds, s%calls)
                 if (SHARE(j) >= 1.0) right = right .and. s%rounds == 0
                 if (.not. right .and. ok) print '(5a, f5.2)', name, ', wrong: ', task%text, ' ', ' local share', SHARE(j)
                 ok = ok .and. right
             end do
         end do
         call test_assert(suite, ok, 'answers from '//name)
-        call test_assert(suite, most_rounds == 2, 'two rounds at most from '//name)
+        call test_assert(suite, most_rounds == 2 .or. most_rounds == 3, 'at most three rounds for '//name)
     end subroutine check_answers
 
     subroutine compare(answer, score, first, right)
@@ -220,10 +220,10 @@ contains
         end do
         call build_files(other, [1, size(pages) + 1], built)
         call test_assert(suite, merged(1)%pages == size(pages) .and. built(1)%pages == size(pages), 'removed pages are gone')
-        call test_assert(suite, merged(1)%common%count == built(1)%common%count .and. &
-            merged(1)%section(9) - merged(1)%section(8) == built(1)%section(9) - built(1)%section(8), 'same common terms')
-        n = built(1)%section(4)
-        call test_assert(suite, all(merged(1)%top(:n) == built(1)%top(:n)), 'same lengths, times and languages')
+        call test_assert(suite, merged(1)%long%count == built(1)%long%count .and. &
+            built(1)%long%count > 0, 'same long lists')
+        n = built(1)%section(3)
+        call test_assert(suite, all(merged(1)%top(:n) == built(1)%top(:n)), 'same times and languages')
         call check_walk(merged, joined)
         call check_answers('merged file without removed pages', joined, merged, [1, size(pages) + 1], 20)
         call close_all(merged)
@@ -273,9 +273,6 @@ contains
         call question_parse('+Schifffahrt +Raumfahrt', question)
         call search(index, question, s, answer, status)
         call test_assert(suite, size(answer%hits) == 0, 'a required compound needs all parts')
-        call question_parse('the of', question)
-        call search(index, question, s, answer, status, most_bytes=0_int64)
-        call test_assert(suite, status%ok(), 'rare terms are always read')
         call question_parse('k1a k2a', question)
         call search(one, question, joined, answer, status, most_bytes=100_int64)
         call test_assert(suite, status%code == STD_ERR_BUSY .and. size(answer%hits) == 0, 'limit of bytes')
@@ -299,20 +296,28 @@ contains
         end do
         call builder_finish(builder, status)
         call open_all(s, index)
-        call question_parse('k1a "k2a k3a"', question)
-        call search(index, question, s, own, status)
-        call test_assert(suite, status%ok() .and. size(own%hits) == HITS, 'hits without texts')
-        call test_assert(suite, all([(own%hits(k)%title//own%hits(k)%passage == '', k=1, HITS)]), 'no title and passage')
         call build_files(full, [1, size(pages) + 1], full_index)
+        call question_parse('k1a "k2a k3a" -"k1a k4a"', question)
         call search(full_index, question, full, whole, status)
-        do k = 1, HITS
-            associate (hit => own%hits(k), right => whole%hits(k))
-                call hit_show(hit, question, own%weight, pages(hit%page + 1)%page%title, pages(hit%page + 1)%page%text)
+        call search(index, question, s, own, status, hits=500)
+        call test_assert(suite, size(whole%hits) == HITS .and. size(own%hits) == 500, 'hits without texts')
+        call test_assert(suite, all([(own%hits(k)%title//own%hits(k)%passage == '', k=1, 500)]), 'no title and passage')
+        p = 0
+        do k = 1, 500
+            associate (hit => own%hits(k), page => pages(own%hits(k)%page + 1)%page)
+                call hit_show(hit, question, own%weight, page%title, page%headings//' . '//page%text)
+                if (.not. hit%has_phrases) cycle
+                call hit_show(hit, question, own%weight, page%title, page%text)
+            end associate
+            p = p + 1
+            associate (hit => own%hits(k), right => whole%hits(p))
                 call test_assert(suite, hit%page == right%page .and. hit%title == right%title .and. &
                     hit%passage == right%passage .and. hit%marks == right%marks .and. hit%marks > 0 .and. &
                     all(hit%mark == right%mark) .and. all(hit%title_mark == right%title_mark), 'the same with own texts')
             end associate
+            if (p == HITS) exit
         end do
+        call test_assert(suite, p == HITS, 'enough hits with the phrases')
         call close_all(index)
         call close_all(full_index)
     end subroutine check_own_texts

@@ -1,13 +1,13 @@
-# Index file, version 1
+# Index file, version 2
 
 An index file holds a batch of pages and never changes. It has two parts:
 
 | Part | Contents | Read |
 |---|---|---|
-| blocks | texts of the pages, lists of pages for each term, positions | in ranges, on demand |
+| blocks | texts of the pages, lists of pages for each term | in ranges, on demand |
 | local part | everything that tells which ranges a search needs | once, as a whole |
 
-Pages are numbered from 0 in the order in which they were added. Terms are sorted by their bytes.
+Pages are numbered from 0 in the order in which they were added. A term is known by its **key** of 6 bytes, highest first, and terms are sorted by it.
 
 ## Numbers
 
@@ -21,53 +21,50 @@ Pages are numbered from 0 in the order in which they were added. Terms are sorte
 
 **Column**: one number for each of $n$ things. A long with $n$, a long for each group of 128 with its place behind these places, then the groups: the smallest number, the largest minus the smallest, and if this is not 0 the differences to the smallest as packed numbers.
 
+**Key**: the bytes of the term go into $h$, which starts as their count, 4 at a time as a number with the lowest byte first, then the up to 3 last ones one by one: $h \leftarrow m(h \oplus x)$ with $m(h) = y \oplus \lfloor y / 2^{29} \rfloor$ and $y = 2097192037\,(h \bmod 2^{32}) + \lfloor h / 2^{32} \rfloor$. The key is $\lfloor h / 2^{48} \rfloor \oplus (h \bmod 2^{48})$.
+
 **Dictionary**: sorted texts of up to 255 bytes with rising numbers. A long with the count, a long with the number of groups, a long that is not below any of the numbers, a long for each group of 16 with its place behind these places, then the groups. The first entry of a group is a byte with the length, the text and its number. Each other entry is a byte with the count of bytes shared with the text before, a byte with the count of the others, these bytes, and the difference to the number before.
 
 ## Blocks
 
-The texts come first, then the terms by rising name. Rare terms and common ones alternate as the names demand.
+The texts come first, then the terms by rising key. Blocks of short lists and long lists alternate as the keys demand.
 
 **Frame of texts**: a Zstandard frame. It holds whole records of consecutive pages and is closed at 16 KiB. Each record begins with its length as a number, then
 
 | Field | Type |
 |---|---|
 | seconds since 1970, language (see below) | two numbers |
-| address, title, identity, text | each a number with the length, then the bytes. Title and text are empty if the caller keeps them |
+| address, title, headings, identity, text | each a number with the length, then the bytes. Title, headings and text are empty if the caller keeps them |
 
-**Block of rare terms**: terms on fewer than 128 pages. It is closed at 4 KiB. For each term: a byte with the count of bytes shared with the term before in the block, a byte with the count of the others, these bytes, the count of pages, the length of the record, the record. A record has for each page
+**Block of short lists**: terms on fewer than 2048 pages. It is closed with 128 terms or at 4096 pages in all lists together. All its parts are packed numbers:
 
-1. the distance to the page before minus 1 (to −1 for the first page)
-2. $t + 16 h_1 + 256 h_2 + 4096 h_4$ with the levels $h_f$ of the frequencies in title, headings and address, and $t$ that of the text with 0 and 1 exchanged
-3. only if a level is above 7: how many positions there are beyond the sum of the levels' frequencies
-4. for each position the distance to the one before minus 1 (to −1 for the first)
+1. the number $n$ of terms, as one packed number
+2. for each term the low 24 bits of the distance from the key before, or from 0
+3. for each term the other bits of this distance
+4. for each term the count of its pages minus 1
+5. for each page of the first term, then of the second and so on, the distance from the page before minus 1 (from −1 for the first of a term), in groups of 128 numbers without regard to the terms
+6. for each page in the same order the impact minus 1, in the same groups
 
-**List of a common term**: blocks of 128 pages, the last one with what is left, then a block of positions for each of them.
+**Long list**: terms on 2048 pages and more. The list has up to 6 layers. The first one has the pages with the highest impacts, the next those below, and so on. Each layer has blocks of 128 pages by rising number, the last one with what is left. A block has the distances from the page before in the layer minus 1 as packed numbers, a byte with the largest impact in it, and the differences of all impacts from it as packed numbers.
 
-A block of pages is a byte whose bits 0 to 3 tell the fields in which the term occurs (title, headings, text, address), the distances to the page before minus 1 as packed numbers, and for each such field the levels as packed numbers, those of the text with 0 and 1 exchanged.
+## Impact
 
-A block of positions has a number for each page with a level above 7, as in point 3 above, then the distances of all positions as in point 4, in packed groups of 128.
-
-Positions count the words of a page from title over headings and text to address, with a gap between fields. At most 400 positions are kept for a term and a page.
-
-## Levels
-
-Frequencies are rounded down to 0 to 8, 10, 13, 17, 23, 32, 48, 80. Lengths are rounded down to one of 256 values $l_0 = 0$, $l_{k+1} = l_k + \max(1, \lfloor l_k / 15 \rfloor)$.
+The impact of a term in a page is $w / (k_1 + w)$ with $w$ as in README.md. It is stored as a level $i$ from 1 to 31 that stands for the value $0.03^{(31 - i) / 30}$, the nearest one on a logarithmic scale.
 
 ## Local part
 
 | Section | Contents |
 |---|---|
-| 1 field lengths | a byte with the level for each page: first the titles of all pages, then headings, text, address |
-| 2 time | column over pages, minutes since 1970 |
-| 3 language | column over pages: 0 for unknown, otherwise $26a + b + 1$ for the two letters of ISO 639 with a = 0 |
-| 4 site | column over pages, index into section 5 |
-| 5 names of sites | dictionary. The parts of the host name backwards with the byte 1 between, without `www.`, so that a domain and all names in it are neighbours |
-| 6 first page of frame | column over the frames of texts, and at the end the number of pages |
-| 7 place of frame | the same with the place in the file, and at the end the place behind the last frame |
-| 8 common terms | dictionary. The number is the place of the table in section 9 |
-| 9 tables | see below |
-| 10 rare terms | dictionary with the first term of each block of rare terms. The number is $2^{23}$ times the place of the block plus its length |
+| 1 time | column over pages, minutes since 1970 |
+| 2 language | column over pages: 0 for unknown, otherwise $26a + b + 1$ for the two letters of ISO 639 with a = 0 |
+| 3 site | column over pages, index into section 4 |
+| 4 names of sites | dictionary. The parts of the host name backwards with the byte 1 between, without `www.`, so that a domain and all names in it are neighbours |
+| 5 first page of frame | column over the frames of texts, and at the end the number of pages |
+| 6 place of frame | the same with the place in the file, and at the end the place behind the last frame |
+| 7 long lists | dictionary of keys. The number is the place of the table in section 8 |
+| 8 tables | see below |
+| 9 short lists | dictionary with the first key of each block of short lists. The number is $2^{23}$ times the place of the block plus its length |
 
-**Table of a common term**: the count of pages, the place of the first block in the file and the length of all blocks of pages, after which the positions follow. Then in groups of 128 blocks four sets of packed numbers: last page minus last page of the block before minus the count of pages in the block, length of the block, length of its positions, and $255 - m$. The score of a term on any page of the block is at most $m/255$ times its inverse document frequency.
+**Table of a long list**: the count of pages and the place of its first block in the file as numbers. 32 bytes $\operatorname{round}(8 \log_2(1 + c_i))$ with the count $c_i$ of pages with impact $i$ from 0 to 31. A byte with the count of layers. For each layer a byte with its smallest impact and the count of its pages as a number. Then for each layer in groups of 128 blocks three sets of packed numbers: last page minus last page of the block before minus the count of pages in the block, length of the block, and 31 minus the largest impact in it. The blocks of all layers follow each other in the file.
 
-**Footer**, 112 bytes: longs with the number of pages, the length of the blocks, which is also where the local part begins, the places of the ten sections and of the footer within the local part, then the eight characters `fsearch1`.
+**Footer**, 104 bytes: longs with the number of pages, the length of the blocks, which is also where the local part begins, the places of the nine sections and of the footer within the local part, then the eight characters `fsearch2`.

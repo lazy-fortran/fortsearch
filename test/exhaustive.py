@@ -19,16 +19,9 @@ K1 = 1.2
 WEIGHT = [5.0, 3.0, 1.0, 2.0]
 SHARE = [0.5, 0.5, 0.75, 0.5]
 USUAL = [8.0, 20.0, 600.0, 8.0]
-FREQUENCIES = [0, 1, 2, 3, 4, 5, 6, 7, 8, 10, 13, 17, 23, 32, 48, 80]
-LENGTHS = [0]
-while len(LENGTHS) < 256:
-    LENGTHS.append(LENGTHS[-1] + max(1, LENGTHS[-1] // 15))
+LOWEST, LEVELS = 0.03, 31
 WORD = re.compile(r"[a-z0-9]+")
 stems = {}
-
-
-def down(levels, value):
-    return max(x for x in levels if x <= value)
 
 
 def stem(word, is_english):
@@ -54,19 +47,19 @@ class Page:
         for f, field in enumerate([title, headings, text, address]):
             words = WORD.findall(field.lower())
             for w in words:
-                term = stem(w, self.language == "en" and f < 3)
+                term = stem(w, self.language == "en")
                 self.frequency[term][f] += 1
                 self.positions[term].append(place)
                 place += 1
             place += 1000
-            length = down(LENGTHS, len(words))
-            self.gain.append(WEIGHT[f] / (1 - SHARE[f] + SHARE[f] * length / USUAL[f]))
+            self.gain.append(WEIGHT[f] / (1 - SHARE[f] + SHARE[f] * len(words) / USUAL[f]))
 
     def impact(self, term):
         if term not in self.frequency:
             return 0.0
-        w = sum(down(FREQUENCIES, n) * g for n, g in zip(self.frequency[term], self.gain))
-        return w / (K1 + w)
+        w = sum(n * g for n, g in zip(self.frequency[term], self.gain))
+        step = -math.log(LOWEST) / (LEVELS - 1)
+        return math.exp(step * round(max(math.log(w / (K1 + w)), math.log(LOWEST)) / step))
 
     def has_phrase(self, terms):
         return any(all(p + k in self.positions.get(t, []) for k, t in enumerate(terms)) for p in self.positions.get(terms[0], []))
@@ -94,7 +87,7 @@ def parse(question):
 
 def answer(pages, containing, question, hits):
     optional, required, excluded, phrases, without, tests = parse(question)
-    must = list(dict.fromkeys(required)) + [w for p in phrases for w in p]
+    must = list(dict.fromkeys(required + [w for p in phrases for w in p]))
     scored = list(dict.fromkeys(optional)) + must
     idf = {t: math.log(1 + (len(pages) - len(containing[t]) + 0.5) / (len(containing[t]) + 0.5)) for t in scored}
     candidates = set.intersection(*(containing[t] for t in must)) if must else set.union(*(containing[t] for t in scored))
@@ -123,7 +116,7 @@ def main():
         questions += 1
         right = answer(pages, containing, parts[0], hits)
         exact = {n: -s for s, n in right}
-        found = [(number[h.rsplit("=", 1)[0]], float(h.rsplit("=", 1)[1])) for h in parts[6:]]
+        found = [(number[h.rsplit("=", 1)[0]], float(h.rsplit("=", 1)[1])) for h in parts[7:]]
         ok = len(found) == min(hits, len(right)) and len({n for n, _ in found}) == len(found)
         ok = ok and all(n in exact and abs(exact[n] - s) < 1e-4 for n, s in found)
         ok = ok and all(abs(s + r[0]) < 1e-4 for (_, s), r in zip(found, right))

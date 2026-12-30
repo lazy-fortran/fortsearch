@@ -5,15 +5,15 @@ module fortsearch_merge
     use fortstd_status, only: status_t, status_fail, STD_ERR_FORMAT, STD_ERR_ARGUMENT
     use fortzip_unzstd, only: zstd_decompress
     use fortzip_inflate, only: ZIP_OK
-    use fortsearch_bytes, only: bytes_t, read_number
+    use fortsearch_bytes, only: read_number, text_before
+    use fortsearch_keys, only: KEY_BYTES
     use fortsearch_columns, only: column_t, column_group
     use fortsearch_cursor
     use fortsearch_dictionary, only: dictionary_next, entry_t
     use fortsearch_index, only: index_t, index_frame, is_removed
-    use fortsearch_lists, only: list_writer_t, list_clear, list_add_block
+    use fortsearch_lists, only: list_writer_t, list_clear, list_expect, list_add
     use fortsearch_packing, only: PACK_MAX
-    use fortsearch_postings, only: block_t, block_reserve, add_posting
-    use fortsearch_scoring, only: scorer_t, make_scorer, FIELDS, BLOCK_MAX
+    use fortsearch_postings, only: postings_t
     use fortsearch_storage, only: block_reader_t, byte_sink_t
     use fortsearch_writer
     implicit none
@@ -27,12 +27,7 @@ module fortsearch_merge
 
     type :: output_t
         type(index_writer_t) :: file
-        type(scorer_t) :: scorer
-        integer(int8), allocatable :: lengths(:, :)
         type(list_writer_t) :: list
-        type(block_t) :: block                               ! pages not written yet
-        type(bytes_t) :: record
-        logical :: is_list = .false.                         ! there were 128 pages of the term already
     end type output_t
 
 contains
@@ -51,8 +46,6 @@ contains
         end if
         allocate (input(size(indexes)), out)
         call writer_open(out%file, sink)
-        call make_scorer(out%scorer)
-        call block_reserve(out%block)
         do f = 1, size(indexes)
             call merge_pages(indexes(f), input(f), out, status)
             if (.not. status%ok()) return
@@ -69,7 +62,7 @@ contains
     end subroutine merge_indexes
 
     subroutine merge_pages(index, input, out, status)
-        !! Lengths, time, language and site, which are in the local part.
+        !! Time, language and site, which are in the local part.
         type(index_t), intent(in) :: index
         type(input_t), intent(inout) :: input
         type(output_t), intent(inout) :: out
@@ -98,8 +91,7 @@ contains
                 page = g * PACK_MAX + k - 1
                 if (is_removed(index, page)) cycle
                 input%new_page(page) = int(out%file%pages, int32)
-                call writer_page(out%file, iand(int(index%lengths(page, :)), 255), time(k), int(language(k)), &
-                    new_site(site(k)))
+                call writer_page(out%file, time(k), int(language(k)), new_site(site(k)))
             end do
         end do
     end subroutine merge_pages
@@ -178,14 +170,9 @@ contains
         class(block_reader_t), intent(inout) :: reader
         type(output_t), intent(inout) :: out
         type(status_t), intent(inout) :: status
-        type(block_t) :: block
-        character(len=255) :: term
-        integer :: f, k, n, least
-        logical :: takes_part
-        allocate (out%lengths(0:max(out%file%pages, 1_int64) - 1, FIELDS))
-        do f = 1, FIELDS
-            if (out%file%pages > 0) out%lengths(:, f) = out%file%lengths(f)%b(:out%file%pages)
-        end do
+        type(postings_t) :: part
+        character(len=KEY_BYTES) :: key
+        integer :: f, least
         do f = 1, size(indexes)
             call cursor_open(input(f)%cursor, indexes(f), reader)
             call cursor_next(input(f)%cursor, indexes(f), reader)
@@ -196,89 +183,50 @@ contains
                 if (.not. input(f)%cursor%status%ok()) status = input(f)%cursor%status
                 if (input(f)%cursor%is_done) cycle
                 if (least > 0) then
-                    if (.not. llt(input(f)%cursor%term(:input(f)%cursor%n), term(:n))) cycle
+                    if (.not. text_before(input(f)%cursor%key, key)) cycle
                 end if
                 least = f
-                n = input(f)%cursor%n
-                term(:n) = input(f)%cursor%term(:n)
+                key = input(f)%cursor%key
             end do
             if (least == 0 .or. .not. status%ok() .or. .not. out%file%status%ok()) return
-            call begin_term(out)
+            call list_clear(out%list)
             do f = 1, size(indexes)
                 associate (cursor => input(f)%cursor)
-                    takes_part = .not. cursor%is_done .and. cursor%n == n
-                    if (takes_part) takes_part = cursor%term(:n) == term(:n)
-                    if (.not. takes_part) cycle
-                    do k = 1, cursor%blocks
-                        call cursor_block(cursor, indexes(f), reader, k, block)
-                        call add_block(out, block, input(f)%new_page)
+                    if (joins(cursor, key)) call list_expect(out%list, cursor%class_count)
+                end associate
+            end do
+            do f = 1, size(indexes)
+                associate (cursor => input(f)%cursor)
+                    if (.not. joins(cursor, key)) cycle
+                    do
+                        call cursor_part(cursor, indexes(f), reader, part)
+                        if (part%n == 0) exit
+                        call add_part(out, part, input(f)%new_page)
                     end do
                     call cursor_next(cursor, indexes(f), reader)
                 end associate
             end do
-            call end_term(out, term(:n))
+            if (out%list%count > 0) call writer_term(out%file, key, out%list)
+            if (.not. out%list%is_good) status = status_fail(STD_ERR_FORMAT, 'the pages of a term are damaged')
         end do
     end subroutine merge_terms
 
-    subroutine begin_term(out)
-        type(output_t), intent(inout) :: out
-        out%is_list = .false.
-        call list_clear(out%list)
-        out%block%postings%n = 0
-        out%block%first(1) = 1
-    end subroutine begin_term
+    pure logical function joins(cursor, key)
+        type(cursor_t), intent(in) :: cursor
+        character(len=KEY_BYTES), intent(in) :: key
+        joins = .not. cursor%is_done .and. cursor%key == key
+    end function joins
 
-    subroutine add_block(out, block, new_page)
+    subroutine add_part(out, part, new_page)
         type(output_t), intent(inout) :: out
-        type(block_t), intent(in) :: block
+        type(postings_t), intent(in) :: part
         integer(int32), intent(in) :: new_page(0:)
         integer(int32) :: page
-        integer :: k, n, f, first, count
-        do k = 1, block%postings%n
-            page = new_page(block%postings%page(k))
-            if (page < 0) cycle
-            n = out%block%postings%n + 1
-            first = out%block%first(n)
-            count = block%first(k + 1) - block%first(k)
-            out%block%postings%page(n) = page
-            do f = 1, FIELDS
-                out%block%postings%level(n, f) = merge(block%postings%level(k, f), 0, block%postings%has(f))
-            end do
-            out%block%position(first:first + count - 1) = block%position(block%first(k):block%first(k + 1) - 1)
-            out%block%first(n + 1) = first + count
-            out%block%postings%n = n
-            if (n == BLOCK_MAX) call write_block(out)
-        end do
-    end subroutine add_block
-
-    subroutine write_block(out)
-        type(output_t), intent(inout) :: out
-        out%is_list = .true.
-        call list_add_block(out%list, out%block, out%scorer, out%lengths)
-        out%block%postings%n = 0
-    end subroutine write_block
-
-    subroutine end_term(out, term)
-        type(output_t), intent(inout) :: out
-        character(len=*), intent(in) :: term
-        integer(int32) :: before, level(FIELDS)
         integer :: k
-        associate (block => out%block)
-            if (out%is_list) then
-                if (block%postings%n > 0) call write_block(out)
-                call writer_list(out%file, term, out%list)
-            else if (block%postings%n > 0) then
-                before = -1
-                out%record%n = 0
-                do k = 1, block%postings%n
-                    level = block%postings%level(k, :)
-                    call add_posting(out%record, block%postings%page(k), before, level, &
-                        block%position(block%first(k):block%first(k + 1) - 1))
-                    before = block%postings%page(k)
-                end do
-                call writer_rare(out%file, term, int(block%postings%n, int32), out%record%b(:out%record%n))
-            end if
-        end associate
-    end subroutine end_term
+        do k = 1, part%n
+            page = new_page(part%page(k))
+            if (page >= 0) call list_add(out%list, page, part%impact(k))
+        end do
+    end subroutine add_part
 
 end module fortsearch_merge

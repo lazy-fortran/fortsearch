@@ -1,6 +1,6 @@
 # fortsearch
 
-Full-text search in Fortran: analysis of words, index files that never change, and ranking by BM25F. Most of an index file can lie on a distant store: a search knows from a small local part which ranges it needs and asks for them in at most two rounds. It is the search engine of [slopsearch](https://github.com/lazy-fortran/.github/blob/main/ARCHITECTURE.md#first-service).
+Full-text search in Fortran: analysis of words, index files that never change, and ranking by BM25F. Most of an index file can lie on a distant store: a search knows from a small local part which ranges it needs and asks for them in two or three rounds. It is the search engine of [slopsearch](https://github.com/lazy-fortran/.github/blob/main/ARCHITECTURE.md#first-service).
 
 ```fortran
 use fortsearch
@@ -23,8 +23,9 @@ call search(indexes, question, reader, answer, status, hits=10)
 print *, answer%hits(1)%score, answer%hits(1)%address, answer%hits(1)%passage
 ```
 
+- A file of an older version of the format is refused with a message and has to be built again.
 - `builder_bytes` tells the memory in use, so that a batch ends at a limit of the caller.
-- With `keep_texts=.false.` a file has no titles and texts, for a caller who has them in a store of his own. A hit then has its address, identity, language and time, and `hit_show(hit, question, answer%weight, title, text)` adds title and passage with their marks. The hits and scores are the same.
+- With `keep_texts=.false.` a file has no titles and texts, for a caller who has them in a store of his own. A hit then has its address, identity, language and time, and `hit_show(hit, question, answer%weight, title, text)` adds title and passage with their marks. The hits and scores are the same, except that hits of a question with a phrase have all its words, and `hit_show` tells in `hit%has_phrases` whether they stand side by side.
 - `merge_indexes(indexes, reader, sink, status)` joins files. Pages marked by `index_remove` are left out. The list of removed pages is kept by the caller.
 - `walk_next(walk, index, reader, is_there, status)` gives address and identity of one page after the other, so that a caller without such a list finds the pages to be removed before a merge.
 - `index_open_bytes` takes the local part from memory, for example from a mapped file.
@@ -50,7 +51,7 @@ subroutine read(self, ranges, bytes, status)
     ! ranges(k): file, first, length, place. The bytes go to bytes(place + 1:place + length)
 ```
 
-One call is one round, so all its ranges should be asked for at once. Round one reads lists of words, and positions if there is a phrase. Round two reads the texts of the hits. The hits and scores do not depend on what is local. Memory for `most_bytes` (2 GB unless given) is the limit of a question, which gets the status `STD_ERR_BUSY` beyond it.
+One call is one round, so all its ranges should be asked for at once. Round one reads the blocks with the best pages of each word, about `eager_bytes` (2 MB unless given). Round two reads the texts of the hits and the blocks that can still matter, and a third round is needed if these change the hits. For a phrase the texts of the best pages that have all its words are read, 30 for 10 hits, then four times as many in each further round until enough have the phrase. After 2000 texts the search ends with `answer%is_complete = .false.`. The hits and scores do not depend on what is local. Memory for `most_bytes` (2 GB unless given) is the limit of a question, which gets the status `STD_ERR_BUSY` beyond it.
 
 `FORMAT.md` describes the file.
 
@@ -67,6 +68,7 @@ Pages and questions go through the same analysis:
 | `parseHtmlPage`, `file_read_at` | the name and its parts |
 | `1.000`, `3.14`, `30.12.2026`, `C++`, `C#` | a term each, and the parts of dates |
 | Chinese, Japanese, Korean, Thai | pairs of characters |
+| `[words](address)` | the words, not the address of the link |
 
 `next_word` finds the words of a text and `terms_of_word` gives their terms.
 
@@ -87,40 +89,46 @@ with $N$ pages, $n_t$ of them with the word, $h_{tf}$ its frequency in field $f$
 | text | 1 | 0.75 | 600 |
 | address | 2 | 0.5 | 8 |
 
-Frequencies and lengths are rounded down to 16 and 256 levels. All parts of a compound or a name together count 0.6 of the word. The usual lengths $u_f$ are constants, so that the largest value of the fraction in a block of 128 pages stays right when files are merged.
+The fraction is rounded to one of 31 levels, each 12 % above the one below, from 0.03 to 1. All parts of a compound or a name together count 0.6 of the word. The usual lengths $u_f$ are constants, so that the fraction of a page never changes when files are merged.
+
+The pages of a frequent word are kept in layers by falling fraction ([Ding, Suel 2011](https://research.engineering.nyu.edu/~suel/papers/bmw.pdf), section 7.1), so that few blocks have the best ones.
 
 ## Measurements
 
-One million generated pages with 5.9 kB of text (median 2.6 kB), 6.7 kB with title, headings and address. A quarter of them is German. They are made of sentences of system documentation with changed and new words. One core of a Ryzen 9 5950X, compared with [Tantivy](https://github.com/quickwit-oss/tantivy) 0.25 with its usual tokenizer, stored fields and one segment.
+402 512 pages of the web with 6.1 kB of text (median 2.1 kB), most of them English and German. One core of an Apple M3 Ultra, compared with version 1 of the format and with [Tantivy](https://github.com/quickwit-oss/tantivy) 0.25 with its usual tokenizer, stored fields and one segment.
 
-| Bytes per page | fortsearch | per byte of text |
-|---|---:|---:|
-| local part | 22.5 | 0.004 |
-| lists of common words | 346 | 0.058 |
-| rare words | 117 | 0.020 |
-| positions of common words | 1463 | 0.246 |
-| texts | 1567 | 0.263 |
-| all | 3515 | 0.591 |
-| Tantivy | 4425 | 0.744 |
+| Bytes per page | version 1 | now | Tantivy |
+|---|---:|---:|---:|
+| local part | 29 | 16 | |
+| lists of pages | 846 | 465 | 565 |
+| positions | 1098 | 0 | 1312 |
+| names of words | in the lists | 0 | 202 |
+| addresses, without texts | | 36 | |
+| all without texts | 1973 | 517 | 2079 |
+| texts | 2064 | 2064 | 2900 |
 
-Batches of 200 000 pages take 82 s each and 780 MB of memory. Merging five of them takes 87 s and 220 MB.
+The caller's `identity` comes on top, since hashes cannot be compressed. Building without texts takes 84 s.
 
-| 100 questions, best of 5, 10 hits | median | 90 % | read, mean | Tantivy median | 90 % |
+| 100 questions, best of 5, 10 hits | version 1 with passages | now with passages | now, pages only | Tantivy, pages only | read, mean |
 |---|---:|---:|---:|---:|---:|
-| one word | 1.4 ms | 3.2 ms | 0.16 MB | 0.05 ms | 0.13 ms |
-| two words | 2.6 ms | 4.3 ms | 0.30 MB | 0.18 ms | 0.37 ms |
-| `+a +b` | 2.6 ms | 4.5 ms | 0.31 MB | 0.69 ms | 1.5 ms |
-| two of the most frequent words | 5.3 ms | 8.4 ms | 0.88 MB | 1.4 ms | 2.4 ms |
-| five words of a sentence | 4.1 ms | 8.6 ms | 1.5 MB | 2.9 ms | 7.9 ms |
-| phrase of three words | 6.6 ms | 27 ms | 9.4 MB | 1.7 ms | 16 ms |
+| median / 90 %, ms | | | | | MB |
+| one word | 0.57 / 0.91 | 0.53 / 0.69 | 0.04 / 0.14 | 0.08 / 0.25 | 0.11 |
+| rare word | 0.58 / 0.75 | 0.49 / 0.65 | 0.02 / 0.04 | 0.01 / 0.01 | 0.10 |
+| two words | 1.2 / 1.8 | 0.87 / 1.3 | 0.21 / 0.39 | 0.14 / 0.26 | 0.15 |
+| three words | 1.6 / 2.6 | 1.2 / 1.7 | 0.28 / 0.60 | 0.21 / 0.40 | 0.19 |
+| two of the most frequent words | 2.1 / 3.1 | 1.0 / 1.6 | 0.43 / 0.87 | 0.95 / 1.6 | 0.32 |
+| `+a +b` | 1.2 / 1.7 | 0.97 / 1.5 | 0.27 / 0.48 | 0.12 / 0.38 | 0.16 |
+| five words of a sentence | 2.7 / 4.3 | 2.0 / 3.3 | 0.57 / 1.1 | 1.7 / 2.6 | 0.49 |
+| phrase of two words | 2.5 / 4.8 | 16 / 245 | 0.96 / 3.7 | 0.33 / 4.7 | 5.3 |
+| phrase of three words | 4.9 / 14 | 105 / 680 | 3.2 / 7.9 | 0.21 / 3.7 | 11 |
 
-The times of fortsearch contain the passages with marked words, about half of the time for one and two words. Tantivy gives the stored fields only. No question took more than two rounds.
+All questions without a phrase took two rounds, phrases 2 to 6.
 
 `fortsearch build`, `merge`, `sizes`, `ask` and `measure` are the program for this. `test/exhaustive.py` computes scores of all pages by the formula above, without code from here, and compares them with the output of `measure`.
 
 ## Limits
 
-- 400 positions are kept for a word and a page, so a phrase behind the 400th `the` of a page is not found.
-- A phrase reads the positions of all blocks that may have its words, in proportion to the number of pages.
+- Phrases are looked for in the texts of the best pages with all their words. Phrases with frequent words that are seldom side by side take long, and after 2000 pages the search gives what it has found.
+- A word is known by 48 bits of a hash. In a file with ten million words a question for a word that no page has finds another one once in 28 million times.
 - A file has at most $2^{31} - 2$ pages.
 - Words of other languages than English and German have no stems.
