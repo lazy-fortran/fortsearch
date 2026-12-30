@@ -51,7 +51,7 @@ subroutine read(self, ranges, bytes, status)
     ! ranges(k): file, first, length, place. The bytes go to bytes(place + 1:place + length)
 ```
 
-One call is one round, so all its ranges should be asked for at once. Round one reads the blocks with the best pages of each word, about `eager_bytes` (32 MB unless given). Round two reads the texts of the hits and the blocks that can still matter, and a third round is needed if these change the hits. For a phrase a round reads the filters of the best 256 pages with all its words, about 184 bytes each, and further rounds the texts of those that may have it, 30 for 10 hits, then more, until enough have the phrase. After the filters of 16384 pages or 500 texts the search ends with `answer%is_complete = .false.`. The hits and scores do not depend on what is local. Memory for `most_bytes` (2 GB unless given) is the limit of a question, which gets the status `STD_ERR_BUSY` beyond it.
+One call is one round, so all its ranges should be asked for at once. Round one reads the blocks with the best pages of each word, about `eager_bytes` (256 MB unless given). Round two reads the texts of the hits and the blocks that can still matter, and a third round is needed if these change the hits. For a phrase a round reads the filters of the best 256 pages with all its words, about 184 bytes each, and further rounds the texts of those that may have it, 30 for 10 hits, then more, until enough have the phrase. After the filters of 16384 pages or 500 texts the search ends with `answer%is_complete = .false.`. The hits and scores do not depend on what is local. Memory for `most_bytes` (2 GB unless given) is the limit of a question, which gets the status `STD_ERR_BUSY` beyond it.
 
 ### Files in a bucket
 
@@ -168,6 +168,22 @@ The caller's `identity` comes on top, since hashes cannot be compressed. Buildin
 
 All questions without a phrase took two rounds, phrases 3 without texts in the file and up to 11 with them.
 
+Larger files are copies of these pages merged into one, so they have the same words and many equal pages. The mean of what a question reads, without texts in the file, and the time with 8 threads:
+
+| 10 hits | 1.2 million pages, MB | 10 million, MB | 101 million, MB | rounds | ms, median / 90 % |
+|---|---:|---:|---:|---:|---:|
+| 1000 questions made of titles, 1 to 5 words | 0.44 | 3.0 | 30 | 2 | 11 / 38 |
+| one word | 0.13 | 0.46 | 3.9 | 2 | 3.4 / 12 |
+| two words | 0.26 | 1.5 | 14 | 2 | 10 / 22 |
+| three words | 0.37 | 2.5 | 24 | 2 | 14 / 36 |
+| two of the most frequent words | 0.78 | 5.9 | 59 | 2 | 30 / 57 |
+| `+a +b` | 0.26 | 1.5 | 14 | 2 | 11 / 24 |
+| five words of a sentence | 1.3 | 10 | 102 | 2 | 50 / 88 |
+| phrase of two words | 0.77 | 4.1 | 38 | 3.3 | 28 / 48 |
+| phrase of three words | 1.1 | 6.7 | 64 | 3.7 | 50 / 99 |
+
+Rounds and times are those of 101 million pages. Such a file has 643 bytes per page, 12 of them in the local part.
+
 `fortsearch build`, `merge`, `sizes`, `ask` and `measure` are the program for this. `test/exhaustive.py` computes scores of all pages by the formula above, without code from here, and compares them with the output of `measure`.
 
 ## Quality
@@ -187,6 +203,7 @@ nDCG@10 for questions with rated pages, each set of pages in an index of its own
 ## Limits
 
 - Phrases of frequent words that are seldom side by side take long, since the filter lets false pages pass and their texts have to be read. After 500 texts the search gives what it has found.
+- From ten million pages on the bytes that a question reads grow about as fast as the number of pages.
 - A page with 10 kB of text takes about 1.2 kB, of which the filter is 340 bytes.
 - A word is known by 48 bits of a hash. In a file with ten million words a question for a word that no page has finds another one once in 28 million times.
 - A question has at most 40 words. `question%is_cut` tells if there were more.

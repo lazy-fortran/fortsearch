@@ -29,7 +29,7 @@ module fortsearch_search
     public :: search
 
     integer, parameter, public :: HITS_MAX = 1000
-    integer(int64), parameter, public :: USUAL_EAGER = 33554432       ! fewer make a further round, but hardly less to read
+    integer(int64), parameter, public :: USUAL_EAGER = 268435456      ! fewer make further rounds and spare nothing
     integer(int64), parameter :: USUAL_BYTES = 2147483648_int64
     integer, parameter :: TEXTS_MOST = 500                     ! that are read for phrases
     integer, parameter :: FILTERS_FIRST = 256, FILTERS_MOST = 16384       ! that are read for them in a round, and in all
