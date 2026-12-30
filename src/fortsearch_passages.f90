@@ -65,10 +65,20 @@ contains
         type(passage_t), intent(inout) :: passage
         integer :: k
         call finder_run(f, q, text, passage%first, passage%last, .false.)
-        passage%marks = min(f%n, MARKS_MAX)
-        do k = 1, passage%marks
-            passage%mark(:, k) = [f%found(k)%first, f%found(k)%last]
-        end do
+        associate (n => passage%marks)
+            n = 0
+            do k = 1, f%n
+                if (n > 0) then                            ! pairs of characters overlap
+                    if (f%found(k)%first <= passage%mark(2, n)) then
+                        passage%mark(2, n) = max(passage%mark(2, n), f%found(k)%last)
+                        cycle
+                    end if
+                end if
+                if (n == MARKS_MAX) exit
+                n = n + 1
+                passage%mark(:, n) = [f%found(k)%first, f%found(k)%last]
+            end do
+        end associate
     end subroutine mark_words
 
     pure subroutine best_window(f, begin)
