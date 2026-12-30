@@ -5,11 +5,11 @@ module fortsearch_short
     use iso_fortran_env, only: int8, int32, int64
     use fortsearch_bytes, only: bytes_t
     use fortsearch_keys, only: KEY_BYTES, key_number
-    use fortsearch_packing, only: pack_numbers, unpack_numbers, PACK_MAX
+    use fortsearch_packing, only: pack_numbers, unpack_numbers, skip_numbers, PACK_MAX
     use fortsearch_scoring, only: IMPACT_LEVELS
     implicit none
     private
-    public :: short_add, short_write, short_read, short_place
+    public :: short_add, short_write, short_read, short_find
 
     integer, parameter, public :: LONG_LIST = 2048          ! from so many pages on a term has a list of its own
     integer, parameter :: FULL = 4096                       ! pages of a block
@@ -101,9 +101,71 @@ contains
         integer(int64), intent(in) :: pages
         type(short_t), intent(inout) :: s
         logical, intent(out) :: ok
-        integer(int32) :: number(PACK_MAX), high(PACK_MAX)
-        integer(int64) :: place, page, key
+        integer(int64) :: place, page
         integer :: t, k, n, all_pages
+        call read_terms(b, place, s, ok)
+        n = s%terms
+        s%terms = 0
+        if (.not. ok) return
+        all_pages = s%begin(n + 1)
+        if (.not. allocated(s%page)) allocate (s%page(FULL + LONG_LIST), s%impact(FULL + LONG_LIST))
+        call unpack_part(b, place, all_pages, 1, all_pages, s%page, ok)
+        if (ok) call unpack_part(b, place, all_pages, 1, all_pages, s%impact, ok)
+        ok = ok .and. all(s%impact(:all_pages) < IMPACT_LEVELS)
+        if (.not. ok) return
+        s%impact(:all_pages) = s%impact(:all_pages) + 1
+        do t = 1, n
+            page = -1
+            do k = s%begin(t) + 1, s%begin(t + 1)
+                page = page + 1 + s%page(k)
+                s%page(k) = int(min(page, int(huge(0_int32), int64)), int32)
+            end do
+            ok = ok .and. page < pages
+        end do
+        if (ok) s%terms = n
+    end subroutine short_read
+
+    pure subroutine short_find(b, pages, key, page, impact, ok)
+        !! The pages of one term, none if it is not in the block. The others stay packed.
+        integer(int8), intent(in), contiguous :: b(:)
+        integer(int64), intent(in) :: pages
+        character(len=KEY_BYTES), intent(in) :: key
+        integer(int32), allocatable, intent(out) :: page(:), impact(:)
+        logical, intent(out) :: ok
+        type(short_t) :: s
+        integer(int64) :: place, last
+        integer :: t, k, n
+        call read_terms(b, place, s, ok)
+        if (.not. ok) return
+        do t = s%terms, 1, -1
+            if (s%key(t) == key_number(key)) exit
+        end do
+        n = 0
+        if (t > 0) n = s%begin(t + 1) - s%begin(t)
+        allocate (page(n), impact(n))
+        if (n == 0) return
+        call unpack_part(b, place, s%begin(s%terms + 1), s%begin(t) + 1, s%begin(t + 1), page, ok)
+        if (ok) call unpack_part(b, place, s%begin(s%terms + 1), s%begin(t) + 1, s%begin(t + 1), impact, ok)
+        ok = ok .and. all(impact < IMPACT_LEVELS)
+        if (.not. ok) return
+        impact = impact + 1
+        last = -1
+        do k = 1, n
+            last = last + 1 + page(k)
+            page(k) = int(min(last, int(huge(0_int32), int64)), int32)
+        end do
+        ok = last < pages
+    end subroutine short_find
+
+    pure subroutine read_terms(b, place, s, ok)
+        !! The keys and how many pages each has. The pages are behind `place`.
+        integer(int8), intent(in), contiguous :: b(:)
+        integer(int64), intent(out) :: place
+        type(short_t), intent(inout) :: s
+        logical, intent(out) :: ok
+        integer(int32) :: number(PACK_MAX), high(PACK_MAX)
+        integer(int64) :: key
+        integer :: t, n
         place = 0
         s%terms = 0
         call unpack_numbers(b, place, number, 1, ok)
@@ -125,49 +187,32 @@ contains
         do t = 1, n
             s%begin(t + 1) = s%begin(t) + number(t) + 1
         end do
-        all_pages = s%begin(n + 1)
-        ok = all_pages <= FULL + LONG_LIST
-        if (.not. ok) return
-        if (.not. allocated(s%page)) allocate (s%page(FULL + LONG_LIST), s%impact(FULL + LONG_LIST))
-        call unpack_all(b, place, s%page(:all_pages), ok)
-        if (ok) call unpack_all(b, place, s%impact(:all_pages), ok)
-        ok = ok .and. all(s%impact(:all_pages) < IMPACT_LEVELS)
-        if (.not. ok) return
-        s%impact(:all_pages) = s%impact(:all_pages) + 1
-        do t = 1, n
-            page = -1
-            do k = s%begin(t) + 1, s%begin(t + 1)
-                page = page + 1 + s%page(k)
-                s%page(k) = int(min(page, int(huge(0_int32), int64)), int32)
-            end do
-            ok = ok .and. page < pages
-        end do
+        ok = s%begin(n + 1) <= FULL + LONG_LIST
         if (ok) s%terms = n
-    end subroutine short_read
+    end subroutine read_terms
 
-    pure subroutine unpack_all(b, place, values, ok)
+    pure subroutine unpack_part(b, place, count, first, last, values, ok)
+        !! Numbers `first` to `last` of the `count` behind `place`, which goes behind all of them.
         integer(int8), intent(in), contiguous :: b(:)
         integer(int64), intent(inout) :: place
-        integer(int32), intent(out) :: values(:)
+        integer, intent(in) :: count, first, last
+        integer(int32), intent(inout) :: values(:)
         logical, intent(out) :: ok
         integer(int32) :: number(PACK_MAX)
-        integer :: k, n
+        integer :: k, n, from, to
         ok = .true.
-        do k = 1, size(values), PACK_MAX
-            n = min(PACK_MAX, size(values) - k + 1)
-            call unpack_numbers(b, place, number, n, ok)
+        do k = 1, count, PACK_MAX
+            n = min(PACK_MAX, count - k + 1)
+            from = max(first, k)
+            to = min(last, k + n - 1)
+            if (from > to) then
+                call skip_numbers(b, place, n, ok)
+            else
+                call unpack_numbers(b, place, number, n, ok)
+                values(from - first + 1:to - first + 1) = number(from - k + 1:to - k + 1)
+            end if
             if (.not. ok) return
-            values(k:k + n - 1) = number(:n)
         end do
-    end subroutine unpack_all
-
-    pure integer function short_place(s, key) result(t)
-        !! The place of the term in the block, or 0.
-        type(short_t), intent(in) :: s
-        character(len=KEY_BYTES), intent(in) :: key
-        do t = s%terms, 1, -1
-            if (s%key(t) == key_number(key)) return
-        end do
-    end function short_place
+    end subroutine unpack_part
 
 end module fortsearch_short

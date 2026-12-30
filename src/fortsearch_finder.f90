@@ -8,7 +8,7 @@ module fortsearch_finder
     use fortsearch_words, only: words_t, word_t, next_word, JOINT
     implicit none
     private
-    public :: finder_open, finder_run
+    public :: finder_open, finder_keep, finder_run
 
     integer, parameter, public :: PASSAGE_BYTES = 240         ! from the first to the last word of the question
     integer, parameter :: GERMAN = 26 * 3 + 4 + 1             ! language_number('de')
@@ -79,6 +79,21 @@ contains
             f%may_begin(c, 1) = ibset(f%may_begin(c, 1), LOOK)
         end do
     end subroutine finder_open
+
+    subroutine finder_keep(f, language, q, weight)
+        !! For all words of the question, and what the finder knows from other
+        !! pages of this question in the same language stays.
+        type(finder_t), allocatable, intent(inout) :: f
+        integer, intent(in) :: language
+        type(question_t), intent(in) :: q
+        real(real32), intent(in) :: weight(:)
+        if (allocated(f)) then
+            if (f%language == language) return
+            deallocate (f)
+        end if
+        allocate (f)
+        call finder_open(f, language, q, weight)
+    end subroutine finder_keep
 
     subroutine finder_run(f, q, text, first, last, until_complete)
         !! The words of the question in text(first:last). With `until_complete`

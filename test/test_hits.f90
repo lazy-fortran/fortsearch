@@ -2,6 +2,7 @@ program test_hits
     !! What a hit shows, files without texts or pages, and the memory of a builder.
     use iso_fortran_env, only: int64
     use fortsearch
+    use fortsearch_index, only: index_frame
     use fortstd_status, only: status_t, STD_ERR_BUSY
     use fortstd_test, only: test_assert
     use checked_files
@@ -74,7 +75,11 @@ contains
         type(question_t), allocatable :: question
         type(answer_t) :: whole, own, refused
         type(status_t) :: status
+        type(finder_t), allocatable :: finder, fresh
+        type(hit_t) :: alone
+        integer(int64) :: place, length, first, behind
         integer :: p, k
+        logical :: ok
         allocate (pages(3000), s, full, builder, question)
         call make_pages(pages)
         allocate (s%file(1))
@@ -85,6 +90,8 @@ contains
         call builder_finish(builder, status)
         call open_all(s, index)
         call build_files(pages, full, [1, size(pages) + 1], full_index)
+        call index_frame(index(1), 100_int64, place, length, first, behind, ok)
+        call test_assert(suite, ok .and. first == 96 .and. behind == 128, 'few addresses are unpacked for one')
         call question_parse('k1a "k2a k3a" -"k1a k4a"', question)
         call search(full_index, question, full, whole, status)
         call search(index, question, s, own, status, hits=500)
@@ -93,9 +100,14 @@ contains
         p = 0
         do k = 1, 500
             associate (hit => own%hits(k), page => pages(own%hits(k)%page + 1)%page)
-                call hit_show(hit, question, own%weight, page%title, page%headings//' . '//page%text)
+                call hit_show(hit, question, own%weight, page%title, page%headings//' . '//page%text, finder)
                 if (.not. hit%has_phrases) cycle
-                call hit_show(hit, question, own%weight, page%title, page%text)
+                alone = hit
+                call hit_show(hit, question, own%weight, page%title, page%text, finder)
+                if (allocated(fresh)) deallocate (fresh)
+                call hit_show(alone, question, own%weight, page%title, page%text, fresh)
+                call test_assert(suite, hit%passage == alone%passage .and. all(hit%mark == alone%mark), &
+                    'what a finder knows is right for the next page')
             end associate
             p = p + 1
             associate (hit => own%hits(k), right => whole%hits(p))
@@ -136,11 +148,12 @@ contains
         character(len=*), intent(in) :: text, language, words, marked
         type(question_t), allocatable :: question
         type(passage_t) :: passage
+        type(finder_t), allocatable :: finder
         character(len=:), allocatable :: found
         integer :: k
         allocate (question)
         call question_parse(words//' lang:'//language, question)
-        call find_passage(text, language_number(language), question, question%term%weight, passage)
+        call find_passage(text, language_number(language), question, question%term%weight, finder, passage)
         found = ''
         do k = 1, passage%marks
             found = found//' '//text(passage%mark(1, k):passage%mark(2, k))

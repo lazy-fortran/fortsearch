@@ -29,7 +29,7 @@ Pages are numbered from 0 in the order in which they were added. A term is known
 
 The texts come first, then the pairs of all pages, then the terms by rising key. Blocks of short lists and long lists alternate as the keys demand.
 
-**Frame of texts**: a Zstandard frame. It holds whole records of consecutive pages and is closed at 16 KiB. Each record begins with its length as a number, then
+**Frame of texts**: a Zstandard frame. It holds whole records of consecutive pages and is closed at 16 KiB or 32 records. A reader takes any number of records. Each record begins with its length as a number, then
 
 | Field | Type |
 |---|---|

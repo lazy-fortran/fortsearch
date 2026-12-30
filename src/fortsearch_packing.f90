@@ -9,7 +9,7 @@ module fortsearch_packing
     use fortsearch_bytes, only: bytes_t, reserve, add_number, read_number
     implicit none
     private
-    public :: pack_numbers, unpack_numbers
+    public :: pack_numbers, unpack_numbers, skip_numbers
 
     integer, parameter, public :: PACK_MAX = 128
     integer, parameter :: COLUMNS = 4, ROWS = PACK_MAX / COLUMNS
@@ -123,6 +123,29 @@ contains
         end do
         ok = .true.
     end subroutine unpack_numbers
+
+    pure subroutine skip_numbers(b, place, n, ok)
+        !! Goes behind `n` numbers without a look at them.
+        integer(int8), intent(in), contiguous :: b(:)
+        integer(int64), intent(inout) :: place
+        integer, intent(in) :: n
+        logical, intent(out) :: ok
+        integer :: width, large, k
+        integer(int64) :: high
+        ok = .false.
+        if (place < 0 .or. place + 2 > size(b, kind=int64)) return
+        width = b(place + 1)
+        large = b(place + 2)
+        if (width < 0 .or. width > 31 .or. large < 0) return
+        place = place + 2 + 4 * words_used(n, width)
+        do k = 1, large
+            place = place + 1
+            if (place >= size(b, kind=int64)) return
+            call read_number(b, place, high)
+            if (high < 0) return
+        end do
+        ok = place <= size(b, kind=int64)
+    end subroutine skip_numbers
 
     pure subroutine spread_words(words, width, used_rows, values)
         integer(int32), intent(in) :: words(0:COLUMNS - 1, 0:ROWS)

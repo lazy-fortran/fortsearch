@@ -287,7 +287,8 @@ contains
         character(len=KEY_BYTES) :: key(PACK_MAX)
         integer(int32), allocatable :: page(:, :), impact(:, :)
         integer, parameter :: MANY = LONG_LIST - 1
-        integer :: n(PACK_MAX), k, j, t
+        integer(int32), allocatable :: one(:), its(:)
+        integer :: n(PACK_MAX), k, t
         logical :: ok, all_ok
         allocate (s, back, page(MANY, PACK_MAX), impact(MANY, PACK_MAX))
         do t = 1, PACK_MAX
@@ -305,11 +306,19 @@ contains
         call short_read(a%b(:a%n), int(huge(0_int32), int64), back, ok)
         all_ok = ok .and. back%terms == PACK_MAX .and. s%terms == 0
         do t = 1, back%terms
-            j = short_place(back, key(t))
-            all_ok = all_ok .and. j == t .and. all(back%page(back%begin(t) + 1:back%begin(t + 1)) == page(:n(t), t)) .and. &
+            all_ok = all_ok .and. back%key(t) == key_number(key(t)) .and. all(back%page(back%begin(t) + 1:back%begin(t + 1)) == page(:n(t), t)) .and. &
                 all(back%impact(back%begin(t) + 1:back%begin(t + 1)) == impact(:n(t), t))
         end do
-        call test_assert(suite, all_ok .and. short_place(back, 'abcdef') == 0, 'short lists')
+        call test_assert(suite, all_ok, 'short lists')
+        do t = 1, PACK_MAX
+            call short_find(a%b(:a%n), int(huge(0_int32), int64), key(t), one, its, ok)
+            all_ok = all_ok .and. ok .and. size(one) == n(t)
+            if (all_ok) all_ok = all(one == page(:n(t), t)) .and. all(its == impact(:n(t), t))
+        end do
+        call short_find(a%b(:a%n), int(huge(0_int32), int64), 'abcdef', one, its, ok)
+        call test_assert(suite, all_ok .and. ok .and. size(one) == 0, 'one of the short lists')
+        call short_find(a%b(:a%n), int(huge(0_int32), int64) - 1, key(9), one, its, ok)
+        call test_assert(suite, .not. ok, 'a page of one list behind the last of the file')
         call short_read(a%b(:a%n), int(huge(0_int32), int64) - 1, back, ok)
         call test_assert(suite, .not. ok, 'a page behind the last of the file')
     end subroutine check_short_lists
@@ -364,6 +373,7 @@ contains
         type(blocks_t) :: blocks
         type(short_t), allocatable :: short
         integer(int32) :: values(PACK_MAX)
+        integer(int32), allocatable :: page(:), impact(:)
         integer(int64) :: place, group(PACK_MAX), number, found, next
         integer :: round, k
         logical :: ok
@@ -376,6 +386,7 @@ contains
             place = random_below(int(a%n) + 1)
             call unpack_numbers(a%b(:a%n), place, values, random_below(PACK_MAX + 1), ok)
             call short_read(a%b(:a%n), 1000_int64, short, ok)
+            call short_find(a%b(:a%n), 1000_int64, 'abcdef', page, impact, ok)
             call blocks_read(a%b(:a%n), 0_int64, a%n, 1000000_int64, blocks, ok)
             call column_open(a%b(:a%n), 0_int64, a%n, c, ok)
             if (ok) call column_group(a%b(:a%n), c, int(random_below(9), int64), group, ok)

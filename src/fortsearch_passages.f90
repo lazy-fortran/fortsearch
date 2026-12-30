@@ -22,17 +22,17 @@ module fortsearch_passages
 
 contains
 
-    subroutine find_passage(text, language, q, weight, passage)
-        !! `weight(t)` is that of term t of the question.
+    subroutine find_passage(text, language, q, weight, f, passage)
+        !! `weight(t)` is that of term t of the question, and `f` belongs to the question.
         character(len=*), intent(in) :: text
         integer, intent(in) :: language
         type(question_t), intent(in) :: q
         real(real32), intent(in) :: weight(:)
+        type(finder_t), allocatable, intent(inout) :: f
         type(passage_t), intent(out) :: passage
-        type(finder_t), allocatable :: f
         integer :: begin, k
-        allocate (f)
-        call finder_open(f, language, q, weight)
+        if (len(text) == 0) return
+        call finder_keep(f, language, q, weight)
         call finder_run(f, q, text, 1, len(text), q%phrases == 0)
         begin = 0
         do k = 1, q%phrases
@@ -44,16 +44,16 @@ contains
         call mark_words(f, q, text, passage)
     end subroutine find_passage
 
-    subroutine find_marks(text, language, q, weight, passage)
+    subroutine find_marks(text, language, q, weight, f, passage)
         !! All words of the question in a short text, which is the passage.
         character(len=*), intent(in) :: text
         integer, intent(in) :: language
         type(question_t), intent(in) :: q
         real(real32), intent(in) :: weight(:)
+        type(finder_t), allocatable, intent(inout) :: f
         type(passage_t), intent(out) :: passage
-        type(finder_t), allocatable :: f
-        allocate (f)
-        call finder_open(f, language, q, weight)
+        if (len(text) == 0) return
+        call finder_keep(f, language, q, weight)
         passage%last = len(text)
         call mark_words(f, q, text, passage)
     end subroutine find_marks
