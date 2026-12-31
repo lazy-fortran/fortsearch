@@ -111,11 +111,17 @@ contains
             some(p)%page%address = trim(address)
         end do
         call build_files(some, s, [1, ALL + 1], first)
+        call test_assert(suite, index_has_site(first(1), 'site300.example.org') .and. index_has_site(first(1), 'example.org'), &
+            'a site and the domain of all')
+        call test_assert(suite, .not. (index_has_site(first(1), 'site30') .or. index_has_site(first(1), 'ample.org') .or. &
+            index_has_site(first(1), 'site301.example.org')), 'no names that only look alike')
         do p = STAY + 1, ALL
             call index_remove(first(1), int(p - 1, int64))
         end do
         call merge_into(s, first, once, second)
         call test_assert(suite, second(1)%pages == STAY .and. second(1)%sites%count == STAY, 'sites without pages go')
+        call test_assert(suite, index_has_site(second(1), 'site20.example.org') .and. &
+            .not. index_has_site(second(1), 'site21.example.org'), 'a site without pages is not there')
         call merge_into(once, second, again, third)
         call test_assert(suite, third(1)%pages == STAY, 'a merged file is merged again')
         call close_all(first)
