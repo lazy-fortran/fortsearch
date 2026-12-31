@@ -19,12 +19,13 @@ module fortsearch_finder
     type, public :: found_word_t
         integer :: first = 0, last = 0                        ! bytes
         integer(int64) :: units = 0                           ! of the question
+        integer(int64) :: written = 0                         ! those of them that stand there as in the question
     end type found_word_t
 
     type :: known_word_t
         character(len=24) :: text = ''
         integer :: n = 0
-        integer(int64) :: units = 0
+        integer(int64) :: units = 0, written = 0
     end type known_word_t
 
     type, public :: finder_t
@@ -181,11 +182,11 @@ contains
         type(found_word_t), allocatable :: grown(:)
         type(words_t) :: words
         type(word_t) :: word
-        integer(int64) :: units
+        integer(int64) :: units, written
         do
             call next_word(piece, words, word)
             if (word%n == 0) return
-            call units_of(f, q, word%text(:word%n), units)
+            call units_of(f, q, word%text(:word%n), units, written)
             if (units == 0) cycle
             if (f%n == size(f%found)) then
                 allocate (grown(2 * f%n))
@@ -193,16 +194,16 @@ contains
                 call move_alloc(grown, f%found)
             end if
             f%n = f%n + 1
-            f%found(f%n) = found_word_t(before + word%first, before + word%last, units)
+            f%found(f%n) = found_word_t(before + word%first, before + word%last, units, written)
         end do
     end subroutine read_piece
 
-    subroutine units_of(f, q, word, units)
-        !! Units of the question that the word has. The same words come again and again.
+    subroutine units_of(f, q, word, units, written)
+        !! Units of the question that the word has, and those that are written like it. The same words come again and again.
         type(finder_t), intent(inout) :: f
         type(question_t), intent(in) :: q
         character(len=*), intent(in) :: word
-        integer(int64), intent(out) :: units
+        integer(int64), intent(out) :: units, written
         type(terms_t) :: terms
         integer :: k, t, slot
         slot = 0
@@ -214,6 +215,7 @@ contains
             if (known%n == len(word)) then
                 if (known%text(:known%n) == word) then
                     units = known%units
+                    written = known%written
                     return
                 end if
             end if
@@ -226,8 +228,15 @@ contains
                     if (q%term(t)%text(:terms%n(k)) == terms%text(k) (:terms%n(k))) units = ibset(units, q%term(t)%unit)
                 end do
             end do
+            written = 0
+            if (units /= 0) then
+                do k = 1, q%groups
+                    if (q%group(k)%written == word) written = ibset(written, q%group(k)%whole)
+                end do
+                written = iand(written, units)
+            end if
             if (len(word) > len(known%text)) return
-            known = known_word_t(word, len(word), units)
+            known = known_word_t(word, len(word), units, written)
         end associate
     end subroutine units_of
 

@@ -138,11 +138,20 @@ The pages of a frequent word are kept in layers by falling fraction ([Ding, Suel
 
 The lists do not have the places of words, but `hit_show` has the text. Its `gain` is
 
-$$0.6 \sum_{i=1}^{m-1} \min(I_i, I_{i+1}) \frac{a_i}{a_i + 3/2} + 0.3\, \frac{h}{l} \sum_{i \in T} I_i, \qquad a_i = \sum_{d \le 8} \frac{1}{d^2},$$
+$$0.6 \sum_{i=1}^{m-1} \min(I_i, I_{i+1}) \frac{a_i}{a_i + 3/2} + 0.3\, \frac{h}{l} \sum_{i \in T} I_i + 0.2 \sum_{i \in W} I_i, \qquad a_i = \sum_{d \le 8} \frac{1}{d^2},$$
 
-with the logarithm $I_i$ of the word $i$ above, of $m$ words without the excluded ones. $a_i$ is a sum over the pairs of an occurrence of word $i$ and one of word $i + 1$, in either order and $d$ words apart, in the title and in the first 40 000 bytes of the text. $T$ are the words of the question in the title, which has $l$ words, $h$ of them from the question.
+with the logarithm $I_i$ of the word $i$ above, of $m$ words without the excluded ones. $a_i$ is a sum over the pairs of an occurrence of word $i$ and one of word $i + 1$, in either order and $d$ words apart, in the title and in the first 40 000 bytes of the text. $T$ are the words of the question in the title, which has $l$ words, $h$ of them from the question. $W$ are the words that stand in one of them as they are written in the question, since a stem may join words that have nothing in common, such as `stellarator` and `stellar`.
 
-The sum of $1/d^2$ in the form of BM25 is from [Büttcher, Clarke, Lushman 2006](https://plg.uwaterloo.ca/~claclark/sigir2006_term_proximity.pdf). There each word has a sum over its neighbours of any kind among the words of the question, and its weight is at most 1. Here only words count that follow each other in the question. The second term is ours.
+The sum of $1/d^2$ in the form of BM25 is from [Büttcher, Clarke, Lushman 2006](https://plg.uwaterloo.ca/~claclark/sigir2006_term_proximity.pdf). There each word has a sum over its neighbours of any kind among the words of the question, and its weight is at most 1. Here only words count that follow each other in the question. The other two terms are ours.
+
+The weight of $W$ was measured with 7983 pages of a search service, 220 questions of three words from titles of known pages, and 51 questions with words whose stems are shared:
+
+| Weight | mean reciprocal rank of the known page | hits of the first ten that have the word as it is written |
+|---|---:|---:|
+| 0 | 0.658 | 8.0 |
+| 0.1 | 0.661 | 8.8 |
+| 0.2 | 0.658 | 9.1 |
+| 0.4 | 0.658 | 9.3 |
 
 A caller sorts the first hits by score and gain, 30 of them in the measurements below.
 
