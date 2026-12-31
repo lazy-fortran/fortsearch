@@ -170,6 +170,15 @@ A caller sorts the first hits by score and gain, 30 of them in the measurements 
 | all without texts | 1973 | 708 | 2079 |
 | texts | 2064 | 2064 | 2900 |
 
+The filters for pairs have 1.5 times as many bytes since this table was made. With 1 000 000 other pages, 312 instead of 208 bytes for each, they let fewer pages through that have the words of a phrase but not the phrase:
+
+| Phrases on at most 400 pages with their words | before | now |
+|---|---:|---:|
+| 132 of two words | 45 % | 25 % |
+| 430 of three words | 33 % | 14 % |
+
+A part of this comes from the language of a page: only the stems of its own language and plain words are looked for. This also helps with older files.
+
 The caller's `identity` comes on top, since hashes cannot be compressed. Building without texts takes 86 s.
 
 | 100 questions, best of 5, 10 hits | version 1 with passages | now with passages | now, pages only | Tantivy, pages only | read, mean |
