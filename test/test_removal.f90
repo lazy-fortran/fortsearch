@@ -21,6 +21,7 @@ program test_removal
     call check_answers('files with removed pages', pages, store, indexes, BEGIN, 20)
     call check_walk(indexes, store)
     call check_merged_removal()
+    call check_sites()
     call close_all(indexes)
     call checks_end()
 
@@ -94,5 +95,32 @@ contains
         call close_all(merged)
         call close_all(built)
     end subroutine check_merged_removal
+
+    subroutine check_sites()
+        !! Pages of a site each. Most go, their sites too, and the file can be merged again.
+        integer, parameter :: ALL = 300, STAY = 20
+        type(layered_t), allocatable :: s, once, again
+        type(made_t), allocatable :: some(:)
+        type(index_t), allocatable :: first(:), second(:), third(:)
+        character(len=40) :: address
+        integer :: p
+        allocate (s, once, again, some(ALL))
+        call make_pages(some)
+        do p = 1, ALL
+            write (address, '(a, i0, a)') 'https://site', p, '.example.org/'
+            some(p)%page%address = trim(address)
+        end do
+        call build_files(some, s, [1, ALL + 1], first)
+        do p = STAY + 1, ALL
+            call index_remove(first(1), int(p - 1, int64))
+        end do
+        call merge_into(s, first, once, second)
+        call test_assert(suite, second(1)%pages == STAY .and. second(1)%sites%count == STAY, 'sites without pages go')
+        call merge_into(once, second, again, third)
+        call test_assert(suite, third(1)%pages == STAY, 'a merged file is merged again')
+        call close_all(first)
+        call close_all(second)
+        call close_all(third)
+    end subroutine check_sites
 
 end program test_removal

@@ -102,18 +102,29 @@ contains
     end subroutine merge_pages
 
     subroutine merge_sites(index, new_site, out, ok)
+        !! Those with pages that stay. A file may have more sites than pages if
+        !! an earlier merge kept the others.
         type(index_t), intent(in) :: index
         integer(int32), allocatable, intent(out) :: new_site(:)
         type(output_t), intent(inout) :: out
         logical, intent(out) :: ok
         type(entry_t) :: entry
-        integer(int64) :: k
+        integer(int64) :: site(PACK_MAX), k, page
+        logical, allocatable :: is_used(:)
         ok = .true.
-        allocate (new_site(0:min(index%sites%count, index%pages) - 1), source=0_int32)
+        allocate (new_site(0:index%sites%count - 1), source=0_int32)
+        allocate (is_used(0:index%sites%count - 1), source=.false.)
+        do page = 0, index%pages - 1
+            k = mod(page, int(PACK_MAX, int64)) + 1
+            if (k == 1) call column_group(index%top, index%site, page / PACK_MAX, site, ok)
+            ok = ok .and. site(k) >= 0 .and. site(k) < size(is_used)
+            if (.not. ok) return
+            if (.not. is_removed(index, page)) is_used(site(k)) = .true.
+        end do
         do k = 0, size(new_site) - 1
             call dictionary_next(index%top, index%sites, entry, ok)
             if (.not. ok) return
-            call writer_site(out%file, entry%key(:entry%n), new_site(k))
+            if (is_used(k)) call writer_site(out%file, entry%key(:entry%n), new_site(k))
         end do
     end subroutine merge_sites
 
