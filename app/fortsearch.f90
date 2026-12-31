@@ -331,7 +331,7 @@ contains
         do f = 1, size(indexes)
             call cache_add(cache, indexes(f)%name, far%files%size_of(indexes(f)%name))
             call hot_ranges(indexes(f), ranges)
-            do k = 1, size(ranges)
+            do k = 1, min(2, size(ranges))
                 call cache_pin(reader, ranges(k), status)
                 call check(status)
             end do

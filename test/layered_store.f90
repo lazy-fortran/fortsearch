@@ -8,7 +8,7 @@ module layered_store
     implicit none
     private
 
-    integer(int64), parameter :: PART = 512
+    integer(int64), parameter, public :: PART = 512
 
     type, extends(byte_sink_t), public :: memory_file_t
         integer(int8), allocatable :: bytes(:)

@@ -66,13 +66,13 @@ reader%cache => cache
 reader%distant => bucket                                    ! an own block_reader_t
 call index_open(index, reader, 'a', file_bytes, status)
 call hot_ranges(index, ranges)
-call cache_pin(reader, ranges(k), status)                   ! each of them
+call cache_pin(reader, ranges(k), status)                   ! the first ones, as many as there is room for
 call search([index], question, reader, answer, status)
 call cache_close(cache, status)
 ```
 
 - `distant%read` is called once for a round that misses something, with all ranges that are missing, in whole blocks of 4096 bytes. It should ask for them at the same time.
-- `hot_ranges` names the local part and, in a file without texts, the addresses of the pages. They take 53 of 708 bytes per page and spare each answer a round.
+- `hot_ranges` names the local part and, in a file without texts, the addresses of the pages. They take 53 of 708 bytes per page and spare each answer a round. The third range has the filters for phrases, 185 bytes per page. With it a phrase only reads its lists of pages from afar.
 - A block goes when it was not used since the last pass over all blocks. Pinned ones stay. They can take up to three quarters of the cache.
 - `cache_close` keeps what is there for the next `cache_open` with the same size. After a crash the cache starts empty.
 - A name always means the same bytes. `cache_remove` forgets it. A cache is for one program at a time.

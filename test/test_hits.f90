@@ -120,11 +120,34 @@ contains
             if (p == HITS) exit
         end do
         call test_assert(suite, p == HITS, 'enough hits with the phrases')
+        call check_local(s, index)
         call search(full_index, question, full, refused, status, most_bytes=100_int64)
         call test_assert(suite, status%code == STD_ERR_BUSY .and. size(refused%hits) == 0, 'limit of bytes')
         call close_all(index)
         call close_all(full_index)
     end subroutine check_own_texts
+
+    subroutine check_local(s, index)
+        !! With the hot ranges here a phrase makes one journey, for its lists.
+        type(layered_t), intent(inout), target :: s
+        type(index_t), intent(in) :: index(:)
+        type(question_t), allocatable :: question
+        type(range_t), allocatable :: hot(:)
+        type(answer_t) :: answer
+        type(status_t) :: status
+        integer :: k
+        call hot_ranges(index(1), hot)
+        call s%keep(0.0)
+        do k = 1, size(hot)
+            s%is_local(hot(k)%first / PART:(hot(k)%first + hot(k)%length - 1) / PART, 1) = .true.
+        end do
+        allocate (question)
+        call question_parse('"k2a k3a"', question)
+        call search(index, question, s, answer, status)
+        call test_assert(suite, status%ok() .and. size(answer%hits) > 0 .and. s%rounds == 1, 'the filters are in the hot ranges')
+        call test_assert(suite, sum(hot%length) < s%file(1)%n / 2, 'the lists of pages are not')
+        deallocate (s%is_local)
+    end subroutine check_local
 
     pure integer function index_of(text, part)
         character(len=*), intent(in) :: text, part
