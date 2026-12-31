@@ -7,11 +7,12 @@ module fortsearch_terms
     use fortsearch_compounds, only: split_compound, PARTS_MAX
     implicit none
     private
-    public :: terms_of_word, language_number, language_name
+    public :: terms_of_word, language_number, language_name, analysis_of
 
     integer, parameter, public :: TERM_MAX = 72, TERMS_MAX = 40
     integer, parameter, public :: OTHER_LANGUAGE = 0
     integer, parameter, public :: WHOLE = 1, PART = 2          ! kinds of terms
+    integer, parameter, public :: ANALYSES = 3                 ! the last one without stems
     integer, parameter :: NAME_PARTS_MAX = 12
     integer, parameter :: LETTERS_MAX = 2 * WORD_MAX
 
@@ -40,6 +41,14 @@ contains
         end if
         number = 26 * a + b + 1
     end function language_number
+
+    pure integer function analysis_of(language) result(number)
+        !! Languages with the same number have the same terms for each word.
+        integer, intent(in) :: language
+        number = 3
+        if (language == language_number('en')) number = 1
+        if (language == language_number('de')) number = 2
+    end function analysis_of
 
     pure character(len=2) function language_name(number) result(name)
         integer, intent(in) :: number

@@ -17,6 +17,7 @@ module fortsearch_search
     use fortsearch_hits, only: hit_t, make_hit, opened_t
     use fortsearch_index, only: index_t
     use fortsearch_pairs, only: wanted_pairs_t, wanted_pairs
+    use fortsearch_terms, only: ANALYSES
     use fortsearch_plan
     use fortsearch_question
     use fortsearch_ranking, only: rank_all
@@ -142,14 +143,16 @@ contains
         type(answer_t), intent(inout) :: answer
         type(status_t), intent(out) :: status
         type(best_t) :: some
-        type(wanted_pairs_t) :: wanted
+        type(wanted_pairs_t) :: wanted(ANALYSES)
         type(found_t), allocatable :: likely_ones(:)
         logical, allocatable :: likely(:)
-        integer :: seen, looked_at
-        call wanted_pairs(plan%q, wanted)
+        integer :: seen, looked_at, k
+        do k = 1, ANALYSES
+            call wanted_pairs(plan%q, k, wanted(k))
+        end do
         call best_open(best, most)
         plan%most = 2 * most + 10
-        if (wanted%n > 0) plan%most = max(plan%most, FILTERS_FIRST)
+        if (wanted(1)%n > 0) plan%most = max(plan%most, FILTERS_FIRST)
         seen = 0
         looked_at = 0
         do

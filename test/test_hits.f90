@@ -36,13 +36,14 @@ contains
         call builder_open(builder, s%file(1))
         page%address = 'https://www.example.org/reports/ice'
         page%title = 'Ice and Glaciers'
-        page%headings = ''
+        page%headings = 'double rotation, bool longAngle'
         page%text = repeat('Nothing of interest. ', 40)//'Many glaciers of the Alps are melting faster. '//repeat('The end. ', 40)
         page%identity = 'abc123'
         page%time = 1767225661_int64
         call builder_add(builder, page)
         page%address = 'https://beispiel.at/'
         page%title = 'Berichte'
+        page%headings = ''
         page%text = 'Die Donaudampfschifffahrt ist nicht nur auf der Donau und in der Stadt bekannt.'
         call builder_add(builder, page)
         call builder_finish(builder, status)
@@ -59,6 +60,9 @@ contains
             call test_assert(suite, hit%passage(hit%mark(1, 1):hit%mark(2, 1)) == 'glaciers' .and. &
                 hit%passage(hit%mark(1, 2):hit%mark(2, 2)) == 'melting', 'marked words')
         end associate
+        call question_parse('"bool longangle"', question)
+        call search(index, question, s, answer, status)
+        call test_assert(suite, size(answer%hits) == 1, 'a name in small letters in a phrase')
         call question_parse('Schifffahrten', question)
         call search(index, question, s, answer, status)
         call test_assert(suite, size(answer%hits) == 1, 'a compound by its parts')

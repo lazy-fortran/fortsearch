@@ -5,7 +5,7 @@ module fortsearch_phrases
     use iso_fortran_env, only: int64, real32
     use fortsearch_finder
     use fortsearch_question
-    use fortsearch_terms, only: terms_t, terms_of_word, WHOLE
+    use fortsearch_terms, only: terms_t, terms_of_word, analysis_of, WHOLE
     use fortsearch_words, only: words_t, word_t, next_word
     implicit none
     private
@@ -172,12 +172,14 @@ contains
         type(word_t) :: word
         type(terms_t) :: terms
         integer(int64) :: as_whole, in_part, here
-        integer :: place, k
+        integer :: place, k, analysis
         call next_word(piece, words, word)
         call terms_of_word(word%text(:word%n), f%language, terms)
+        analysis = analysis_of(f%language)
         as_whole = 0
         do k = 1, terms%count
-            if (terms%kind(k) == WHOLE) as_whole = ior(as_whole, words_with(q, phrase, terms%text(k) (:terms%n(k))))
+            if (terms%kind(k) == WHOLE) as_whole = ior(as_whole, &
+                words_with(q, phrase, analysis, terms%text(k) (:terms%n(k))))
         end do
         as_whole = iand(shiftl(ibset(ended, 0), 1), as_whole)
         in_part = 0
@@ -188,7 +190,7 @@ contains
                 here = 0
                 do k = 1, terms%count
                     if (terms%kind(k) == WHOLE .or. terms%place(k) /= place) cycle
-                    here = ior(here, words_with(q, phrase, terms%text(k) (:terms%n(k))))
+                    here = ior(here, words_with(q, phrase, analysis, terms%text(k) (:terms%n(k))))
                 end do
                 in_part = iand(shiftl(ibset(in_part, 0), 1), here)
                 found = found .or. btest(in_part, phrase%n)
@@ -197,15 +199,16 @@ contains
         ended = ior(as_whole, in_part)
     end subroutine read_on
 
-    pure integer(int64) function words_with(q, phrase, term) result(places)
-        !! Bit j: the j-th word of the phrase has the term.
+    pure integer(int64) function words_with(q, phrase, analysis, term) result(places)
+        !! Bit j: the j-th word of the phrase has the term in the language of the text.
         type(question_t), intent(in) :: q
         type(phrase_t), intent(in) :: phrase
+        integer, intent(in) :: analysis
         character(len=*), intent(in) :: term
         integer :: t, j
         places = 0
         do t = 1, q%terms
-            if (q%term(t)%n /= len(term)) cycle
+            if (q%term(t)%n /= len(term) .or. .not. q%term(t)%is_of(analysis)) cycle
             if (q%term(t)%text(:len(term)) /= term) cycle
             do j = 1, phrase%n
                 if (phrase%unit(j) == q%term(t)%unit) places = ibset(places, j)
