@@ -6,9 +6,7 @@ module fortsearch_texts
     use fortstd_status, only: status_t, status_fail, STD_ERR_FORMAT
     use fortsearch_best, only: found_t, best_t, best_open, best_add, best_sort
     use fortsearch_hits, only: want_text, page_meets, opened_t
-    use fortsearch_columns, only: column_group
-    use fortsearch_index, only: index_t, index_pairs
-    use fortsearch_packing, only: PACK_MAX
+    use fortsearch_index, only: index_t, index_pairs, index_language
     use fortsearch_terms, only: ANALYSES, analysis_of
     use fortsearch_pairs, only: wanted_pairs_t, may_have
     use fortsearch_plan, only: plan_t
@@ -96,20 +94,20 @@ contains
         type(found_t), intent(in) :: pages(:)
         logical, allocatable, intent(out) :: likely(:)
         type(status_t), intent(out) :: status
-        integer(int64) :: at(size(pages)), length(size(pages)), place, language(PACK_MAX)
-        integer :: analysis(size(pages)), k, level
+        integer(int64) :: at(size(pages)), length(size(pages)), place
+        integer :: language(size(pages)), k, level
         logical :: ok
         allocate (likely(size(pages)), source=.true.)
         if (wanted(1)%n == 0) return
         do k = 1, size(pages)
             associate (index => indexes(pages(k)%file))
                 call index_pairs(index, int(pages(k)%page, int64), place, length(k), level, ok)
-                if (ok) call column_group(index%top, index%language, int(pages(k)%page / PACK_MAX, int64), language, ok)
+                language(k) = index_language(index, int(pages(k)%page, int64))
+                ok = ok .and. language(k) >= 0
                 if (.not. ok) then
                     status = status_fail(STD_ERR_FORMAT, 'index file is damaged: '//trim(index%name))
                     return
                 end if
-                analysis(k) = analysis_of(int(language(mod(pages(k)%page, PACK_MAX) + 1)))
                 call want(plan%reading, index%name, place, length(k), PAIRS_GAP, at(k))
             end associate
         end do
@@ -117,7 +115,7 @@ contains
         if (.not. status%ok()) return
         do k = 1, size(pages)
             likely(k) = may_have(plan%reading%round(plan%reading%rounds)%bytes(at(k) + 1:at(k) + length(k)), &
-                wanted(analysis(k)))
+                wanted(analysis_of(language(k))))
         end do
     end subroutine find_likely
 
