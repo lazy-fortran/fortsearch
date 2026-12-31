@@ -138,7 +138,7 @@ contains
 
     pure function name_of(path) result(name)
         character(len=*), intent(in) :: path
-        character(len=:), allocatable :: name
+        character(len=len(path) + 6) :: name
         name = path//'.table'
     end function name_of
 
