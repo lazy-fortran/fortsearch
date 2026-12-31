@@ -7,6 +7,7 @@ module fortsearch_sources
     use fortsearch_dictionary, only: dictionary_find, entry_t
     use fortsearch_index, only: index_t, index_list, index_short_block
     use fortsearch_keys, only: KEY_BYTES, key_of
+    use fortsearch_layout, only: site_key
     use fortsearch_lists, only: blocks_t
     use fortsearch_packing, only: PACK_MAX
     use fortsearch_postings, only: postings_t, read_pages, BLOCK_MAX
@@ -14,6 +15,7 @@ module fortsearch_sources
     use fortsearch_short, only: short_find
     implicit none
     private
+    public :: index_has_site
     public :: source_open, source_filter, source_bounds, source_short, source_unpack, source_know, first_block, meets_groups
 
     integer, parameter, public :: NO_TERM = 0, IN_BLOCKS = 1, MAYBE_SHORT = 2             ! kinds
@@ -149,6 +151,18 @@ contains
             state = max(state, inside(low, high, s%site_first(k), s%site_last(k)))
         end do
     end function best_site
+
+    logical function index_has_site(index, host)
+        !! Whether a page is from this domain or one in it, removed or not. Needs no storage.
+        type(index_t), intent(in) :: index
+        character(len=*), intent(in) :: host
+        character(len=255) :: key
+        integer(int64) :: first, last
+        integer :: n
+        call site_key(host, key, n)
+        call site_range(index, key(:n), first, last)
+        index_has_site = first <= last
+    end function index_has_site
 
     subroutine site_range(index, key, first, last)
         !! The numbers of the site and of those in it, which begin with its key and the character 1.
