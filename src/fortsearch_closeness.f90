@@ -1,7 +1,9 @@
 module fortsearch_closeness
     !! What a page gets on top of its score because words that follow each
     !! other in the question stand close together on it, and because its title
-    !! has the words of the question and few others. README.md, Ranking, has the equation.
+    !! has the words of the question and few others. A word as it is written in
+    !! the question counts more than its other forms: the stem of `stellarator`
+    !! is that of `stellar`. README.md, Ranking, has the equation.
     use iso_fortran_env, only: int64, real64
     use fortsearch_finder, only: finder_t
     use fortsearch_question, only: question_t, GROUPS_MAX, EXCLUDED_GROUP
@@ -12,7 +14,7 @@ module fortsearch_closeness
 
     integer, parameter, public :: CLOSENESS_BYTES = 40000     ! of a text, in which pairs of words are looked for
     integer, parameter :: FARTHEST = 8                        ! words from one to the other
-    real(real64), parameter :: PAIRS = 0.6_real64, HALF = 1.5_real64, TITLE = 0.3_real64
+    real(real64), parameter :: PAIRS = 0.6_real64, HALF = 1.5_real64, TITLE = 0.3_real64, WRITTEN = 0.2_real64
 
     type, public :: closeness_t
         private
@@ -21,6 +23,7 @@ module fortsearch_closeness
         real(real64) :: weight(GROUPS_MAX) = 0
         real(real64) :: near(GROUPS_MAX) = 0                  ! near(i): sum over pairs of the words i and i + 1
         real(real64) :: title = 0
+        integer(int64) :: written = 0                         ! units that stand somewhere as in the question
     end type closeness_t
 
 contains
@@ -63,6 +66,10 @@ contains
         integer(int64) :: words(0:FARTHEST), pairs_here       ! of the last words found
         integer :: place(0:FARTHEST)
         integer :: k, j, i, at
+        do k = 1, f%n
+            if (f%found(k)%first > CLOSENESS_BYTES) exit
+            c%written = ior(c%written, f%found(k)%written)
+        end do
         if (c%words < 2) return
         at = 0
         do k = 1, f%n
@@ -128,7 +135,7 @@ contains
     pure real(real64) function closeness_gain(c) result(gain)
         type(closeness_t), intent(in) :: c
         integer :: i
-        gain = TITLE * c%title
+        gain = TITLE * c%title + WRITTEN * sum(c%weight, mask=iand(c%whole, c%written) /= 0)
         do i = 1, c%words - 1
             gain = gain + PAIRS * min(c%weight(i), c%weight(i + 1)) * c%near(i) / (c%near(i) + HALF)
         end do

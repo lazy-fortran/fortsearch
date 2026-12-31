@@ -147,21 +147,24 @@ contains
     subroutine check_gains()
         !! Calculated by hand with the weights 4, 3 and 2 of the words in
         !! their order: 0.6 min(I_i, I_i+1) a / (a + 1.5) for each pair of
-        !! neighbours, and 0.3 of the weights in the title times its share of words.
-        call check_gain('ice core data', '', 'The ice core data.', 0.6_real64 * (3 + 2) / 2.5_real64)
-        call check_gain('ice core data', '', 'The ice and the core.', 0.6_real64 * 3 / 9 / (1 / 9.0_real64 + 1.5_real64))
+        !! neighbours, 0.3 of the weights in the title times its share of words,
+        !! and 0.2 of the weights of words that stand there as in the question.
+        call check_gain('ice core data', '', 'The ice core data.', 0.6_real64 * (3 + 2) / 2.5_real64 + 1.8_real64)
+        call check_gain('ice core data', '', 'The ice and the core.', 0.6_real64 * 3 / 9 / (1 / 9.0_real64 + 1.5_real64) + 1.4_real64)
         call check_gain('ice core', '', 'Core of ice, and later ice core', &
-            0.6_real64 * 3 * 1.3525_real64 / 2.8525_real64)                     ! 1/4 + 1/25 + 1/16 + 1
-        call check_gain('ice core data', '', 'Ice data', 0.0_real64)
-        call check_gain('ice core', '', 'Ice a b c d e f g core', 0.6_real64 * 3 / 64 / (1 / 64.0_real64 + 1.5_real64))
-        call check_gain('ice core', '', 'Ice a b c d e f g h core', 0.0_real64)
-        call check_gain('ice core', '', repeat('word ', 7999)//'ice core', 0.6_real64 * 3 / 2.5_real64)
+            0.6_real64 * 3 * 1.3525_real64 / 2.8525_real64 + 1.4_real64)                     ! 1/4 + 1/25 + 1/16 + 1
+        call check_gain('ice core data', '', 'Ice data', 1.2_real64)
+        call check_gain('ice core', '', 'Ice a b c d e f g core', 0.6_real64 * 3 / 64 / (1 / 64.0_real64 + 1.5_real64) + 1.4_real64)
+        call check_gain('ice core', '', 'Ice a b c d e f g h core', 1.4_real64)
+        call check_gain('ice core', '', repeat('word ', 7999)//'ice core', 0.6_real64 * 3 / 2.5_real64 + 1.4_real64)
         call check_gain('ice core', '', repeat('word ', 8000)//'ice core', 0.0_real64)
-        call check_gain('ice -snow core', '', 'ice core', 0.6_real64 * 2 / 2.5_real64)
-        call check_gain('ice', '', 'Ice and ice', 0.0_real64)
-        call check_gain('ice', 'Ice and Glaciers', '', 0.3_real64 * 4 / 3)
-        call check_gain('ice core data', 'The data of ice', '', 0.3_real64 * (4 + 2) * 2 / 4)
-        call check_gain('ice core', 'Ice core', 'ice core', 0.3_real64 * 7 + 0.6_real64 * 3 * 2 / 3.5_real64)
+        call check_gain('ice -snow core', '', 'ice core', 0.6_real64 * 2 / 2.5_real64 + 1.2_real64)
+        call check_gain('ice', '', 'Ice and ice', 0.8_real64)
+        call check_gain('ice', 'Ice and Glaciers', '', 0.3_real64 * 4 / 3 + 0.8_real64)
+        call check_gain('ice core data', 'The data of ice', '', 0.3_real64 * (4 + 2) * 2 / 4 + 1.2_real64)
+        call check_gain('ice core', 'Ice core', 'ice core', 0.3_real64 * 7 + 0.6_real64 * 3 * 2 / 3.5_real64 + 1.4_real64)
+        call check_gain('stellarator', '', 'A stellar wind', 0.0_real64)
+        call check_gain('stellarator', '', 'A stellar Stellarator', 0.8_real64)
         call check_gain('"ice core"', '', 'ice of a core', 0.0_real64)
     end subroutine check_gains
 

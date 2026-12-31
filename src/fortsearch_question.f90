@@ -34,6 +34,7 @@ module fortsearch_question
         !! the units first_part to last_part, if there are any.
         integer :: role = OPTIONAL_GROUP
         integer :: whole = 0, first_part = 0, last_part = -1
+        character(len=TERM_MAX) :: written = ''                  ! in small letters, cut if it is longer
     end type group_t
 
     type, public :: phrase_t
@@ -248,6 +249,7 @@ contains
         call new_group(q, role, group)
         if (group == 0) return
         own = q%group(group)%whole
+        q%group(group)%written = word
         do l = 1, n
             if (l > 1) call terms_of_word(word, languages(l), terms)
             ordinal = 0
