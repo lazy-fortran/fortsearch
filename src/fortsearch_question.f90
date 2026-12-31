@@ -28,7 +28,7 @@ module fortsearch_question
         integer :: unit = 0
         real(real32) :: weight = 0                               ! 0: only its presence counts
         logical :: is_sought = .true.                            ! not for the words of an excluded phrase
-        logical :: is_of(ANALYSES) = .false.                     ! pages of these languages have it for the word
+        logical :: is_of(ANALYSES) = .false.                     ! pages of these languages may have it for the word
     end type question_term_t
 
     type, public :: group_t
@@ -209,10 +209,13 @@ contains
         real(real32), intent(in) :: weight
         logical, intent(in) :: is_sought
         integer, intent(in) :: analysis
+        logical :: is_of(ANALYSES)
         integer :: j
+        is_of = analysis == ANALYSES                         ! names have their plain form in every language
+        is_of(analysis) = .true.
         do j = 1, q%terms
             if (q%term(j)%unit /= unit .or. q%term(j)%text /= text) cycle
-            q%term(j)%is_of(analysis) = .true.
+            q%term(j)%is_of = q%term(j)%is_of .or. is_of
             return
         end do
         if (q%terms == TERMS_IN_QUESTION) then
@@ -221,7 +224,7 @@ contains
         end if
         q%terms = q%terms + 1
         q%term(q%terms) = question_term_t(text, len(text), unit, weight, is_sought)
-        q%term(q%terms)%is_of(analysis) = .true.
+        q%term(q%terms)%is_of = is_of
     end subroutine add_term
 
     pure subroutine languages_of(q, languages, n)

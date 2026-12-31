@@ -12,7 +12,7 @@ module fortsearch_terms
     integer, parameter, public :: TERM_MAX = 72, TERMS_MAX = 40
     integer, parameter, public :: OTHER_LANGUAGE = 0
     integer, parameter, public :: WHOLE = 1, PART = 2          ! kinds of terms
-    integer, parameter, public :: ANALYSES = 3
+    integer, parameter, public :: ANALYSES = 3                 ! the last one without stems
     integer, parameter :: NAME_PARTS_MAX = 12
     integer, parameter :: LETTERS_MAX = 2 * WORD_MAX
 

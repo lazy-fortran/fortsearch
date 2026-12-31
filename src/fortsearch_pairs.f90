@@ -163,7 +163,7 @@ contains
 
     subroutine wanted_pairs(q, analysis, wanted)
         !! For the phrases that a page must have, in the languages with this
-        !! analysis: a page only has the terms of its own one.
+        !! analysis: a page only has the terms of its own one, and plain ones.
         type(question_t), intent(in) :: q
         integer, intent(in) :: analysis
         type(wanted_pairs_t), intent(out) :: wanted

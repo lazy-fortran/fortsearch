@@ -72,18 +72,20 @@ contains
     end subroutine check_pairs
 
     subroutine check_languages()
-        !! Each language has one term for a word, so one pair is looked for.
+        !! A page has the stems of its language or plain words, never the
+        !! stems of another language.
         type(question_t), allocatable :: question
         type(wanted_pairs_t) :: wanted
         integer(int64) :: pair(ANALYSES)
-        integer :: k
+        integer :: k, n(ANALYSES)
         allocate (question)
         call question_parse('"melting houses"', question)
         do k = 1, ANALYSES
             call wanted_pairs(question, k, wanted)
-            call test_assert(suite, wanted%n == 1 .and. size(wanted%pair) == 1, 'one pair for a language')
+            n(k) = size(wanted%pair)
             pair(k) = wanted%pair(1)
         end do
+        call test_assert(suite, n(1) == 4 .and. n(3) == 1, 'melt or melting and hous or houses in English')
         call test_assert(suite, pair(1) /= pair(2) .and. pair(1) /= pair(3), 'melt hous only in English')
     end subroutine check_languages
 
