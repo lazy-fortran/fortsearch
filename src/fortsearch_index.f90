@@ -13,7 +13,7 @@ module fortsearch_index
     use fortsearch_storage, only: block_reader_t, range_t, NAME_MAX
     implicit none
     private
-    public :: index_open, index_open_bytes, index_close, index_remove, index_list, index_short_block, &
+    public :: index_language, index_open, index_open_bytes, index_close, index_remove, index_list, index_short_block, &
         index_frame, index_pairs, is_removed
 
     type, public :: index_t
@@ -256,6 +256,15 @@ contains
         end do
         ok = place + length <= index%blocks_bytes
     end subroutine index_pairs
+
+    integer function index_language(index, page) result(language)
+        !! That of the page, or -1 if the bytes are damaged.
+        type(index_t), intent(in) :: index
+        integer(int64), intent(in) :: page
+        integer(int64) :: value
+        call one_of(index, index%language, page, value)
+        language = int(value)
+    end function index_language
 
     subroutine one_of(index, column, number, value)
         !! -1 if the bytes are damaged.
