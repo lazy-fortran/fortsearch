@@ -9,6 +9,7 @@ program test_packing
     use fortsearch_keys, only: KEY_BYTES, key_of, key_number
     use fortsearch_lists
     use fortsearch_packing, only: pack_numbers, unpack_numbers, PACK_MAX
+    use fortsearch_terms, only: ANALYSES, analysis_of, OTHER_LANGUAGE
     use fortsearch_pairs
     use fortsearch_question, only: question_t, question_parse
     use fortsearch_postings, only: postings_t, read_pages
@@ -41,9 +42,10 @@ contains
     end function random_below
 
     subroutine check_pairs()
-        !! A filter knows all pairs of its page in their order, and takes a
-        !! quarter of the others for pairs of the page: two bits have to be
-        !! set, each of which is with 1 - exp(-2 * 3 / 8) to 1 - exp(-2 * 2.5 / 8).
+        !! A filter knows all pairs of its page in their order, and takes 12
+        !! to 16 % of the others for pairs of the page: two bits have to be set,
+        !! each of which is with 1 - exp(-2 * 1.68 / 8) to 1 - exp(-2 * 2 / 8).
+        !! With 999 others the count has a deviation of 11.
         type(pairs_t), allocatable :: pairs
         type(bytes_t) :: a
         integer :: k, found, swapped, others
@@ -54,7 +56,7 @@ contains
             call pairs_word(pairs, [linked_t(key_number(key_of(word_of(k))), -1_int8)], 1)
         end do
         call pairs_filter(pairs, a)
-        call test_assert(suite, a%n - 1 == filter_bytes(int(a%b(1))) .and. a%n > 330 .and. a%n < 400, 'size of a filter')
+        call test_assert(suite, a%n - 1 == filter_bytes(int(a%b(1))) .and. a%n > 500 .and. a%n < 600, 'size of a filter')
         found = 0
         swapped = 0
         others = 0
@@ -64,9 +66,26 @@ contains
             call count_if(a%b(2:a%n), k, k + 2, others)
         end do
         call test_assert(suite, found == 999, 'all pairs of the page')
-        call test_assert(suite, swapped > 170 .and. swapped < 340, 'a quarter of the pairs in the other order')
-        call test_assert(suite, others > 170 .and. others < 340, 'a quarter of other pairs')
+        call test_assert(suite, swapped > 74 .and. swapped < 200, 'a seventh of the pairs in the other order')
+        call test_assert(suite, others > 74 .and. others < 200, 'a seventh of other pairs')
+        call check_languages()
     end subroutine check_pairs
+
+    subroutine check_languages()
+        !! Each language has one term for a word, so one pair is looked for.
+        type(question_t), allocatable :: question
+        type(wanted_pairs_t) :: wanted
+        integer(int64) :: pair(ANALYSES)
+        integer :: k
+        allocate (question)
+        call question_parse('"melting houses"', question)
+        do k = 1, ANALYSES
+            call wanted_pairs(question, k, wanted)
+            call test_assert(suite, wanted%n == 1 .and. size(wanted%pair) == 1, 'one pair for a language')
+            pair(k) = wanted%pair(1)
+        end do
+        call test_assert(suite, pair(1) /= pair(2) .and. pair(1) /= pair(3), 'melt hous only in English')
+    end subroutine check_languages
 
     subroutine count_if(filter, first, second, n)
         !! Adds 1 if the filter may have the pair of made words.
@@ -77,7 +96,7 @@ contains
         type(wanted_pairs_t) :: wanted
         allocate (question)
         call question_parse('"'//word_of(first)//' '//word_of(second)//'"', question)
-        call wanted_pairs(question, wanted)
+        call wanted_pairs(question, analysis_of(OTHER_LANGUAGE), wanted)
         if (wanted%n == 1 .and. may_have(filter, wanted)) n = n + 1
     end subroutine count_if
 

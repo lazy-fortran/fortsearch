@@ -1,7 +1,7 @@
 module fortsearch_pairs
     !! Which words stand side by side in a page, as a filter of bits (Bloom
     !! 1970). Two bits are set for each pair of terms of neighbouring words. A
-    !! page without the pair has both of them by chance once in four times.
+    !! page without the pair has both of them by chance once in seven times.
     use iso_fortran_env, only: int8, int64
     use fortsearch_bytes, only: bytes_t, add_byte, reserve
     use fortsearch_hash, only: mixed, LOW
@@ -12,7 +12,7 @@ module fortsearch_pairs
     private
     public :: pairs_clear, pairs_end, pairs_word, pairs_filter, filter_bytes, wanted_pairs, may_have
 
-    integer, parameter :: PAIRS_FOR_BYTE = 3                   ! at most
+    integer, parameter :: PAIRS_FOR_BYTE = 2                   ! at most
     integer, parameter, public :: FILTER_LEVELS = 100          ! more than any page needs
 
     type, public :: linked_t
@@ -161,9 +161,11 @@ contains
 
     ! --- questions ------------------------------------------------------------
 
-    subroutine wanted_pairs(q, wanted)
-        !! For the phrases that a page must have.
+    subroutine wanted_pairs(q, analysis, wanted)
+        !! For the phrases that a page must have, in the languages with this
+        !! analysis: a page only has the terms of its own one.
         type(question_t), intent(in) :: q
+        integer, intent(in) :: analysis
         type(wanted_pairs_t), intent(out) :: wanted
         integer :: p, j, s, t, pass, n
         do pass = 1, 2
@@ -175,9 +177,9 @@ contains
                     wanted%n = wanted%n + 1
                     if (pass == 2) wanted%first(wanted%n) = n + 1
                     do s = 1, q%terms
-                        if (q%term(s)%unit /= q%phrase(p)%unit(j)) cycle
+                        if (q%term(s)%unit /= q%phrase(p)%unit(j) .or. .not. q%term(s)%is_of(analysis)) cycle
                         do t = 1, q%terms
-                            if (q%term(t)%unit /= q%phrase(p)%unit(j + 1)) cycle
+                            if (q%term(t)%unit /= q%phrase(p)%unit(j + 1) .or. .not. q%term(t)%is_of(analysis)) cycle
                             n = n + 1
                             if (pass == 2) wanted%pair(n) = pair_of(term_key(q%term(s)), term_key(q%term(t)))
                         end do

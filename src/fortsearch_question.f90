@@ -9,7 +9,8 @@ module fortsearch_question
     !!     lang:de  after:2026-01-31  before:2026
     use iso_fortran_env, only: int32, int64, real32
     use fortsearch_layout, only: address_host, site_key
-    use fortsearch_terms, only: terms_t, terms_of_word, language_number, WHOLE, PART, TERM_MAX, OTHER_LANGUAGE
+    use fortsearch_terms, only: terms_t, terms_of_word, language_number, analysis_of, ANALYSES, WHOLE, PART, &
+        TERM_MAX, OTHER_LANGUAGE
     use fortsearch_words, only: words_t, word_t, next_word
     implicit none
     private
@@ -27,6 +28,7 @@ module fortsearch_question
         integer :: unit = 0
         real(real32) :: weight = 0                               ! 0: only its presence counts
         logical :: is_sought = .true.                            ! not for the words of an excluded phrase
+        logical :: is_of(ANALYSES) = .false.                     ! pages of these languages have it for the word
     end type question_term_t
 
     type, public :: group_t
@@ -199,16 +201,19 @@ contains
         q%group(group) = group_t(role=role, whole=q%units)
     end subroutine new_group
 
-    subroutine add_term(q, text, unit, weight, is_sought)
+    subroutine add_term(q, text, unit, weight, is_sought, analysis)
         !! If the unit does not have it.
         type(question_t), intent(inout) :: q
         character(len=*), intent(in) :: text
         integer, intent(in) :: unit
         real(real32), intent(in) :: weight
         logical, intent(in) :: is_sought
+        integer, intent(in) :: analysis
         integer :: j
         do j = 1, q%terms
-            if (q%term(j)%unit == unit .and. q%term(j)%text == text) return
+            if (q%term(j)%unit /= unit .or. q%term(j)%text /= text) cycle
+            q%term(j)%is_of(analysis) = .true.
+            return
         end do
         if (q%terms == TERMS_IN_QUESTION) then
             q%is_cut = .true.
@@ -216,6 +221,7 @@ contains
         end if
         q%terms = q%terms + 1
         q%term(q%terms) = question_term_t(text, len(text), unit, weight, is_sought)
+        q%term(q%terms)%is_of(analysis) = .true.
     end subroutine add_term
 
     pure subroutine languages_of(q, languages, n)
@@ -235,12 +241,13 @@ contains
         integer, intent(in) :: role
         integer, intent(out) :: own
         type(terms_t) :: terms
-        integer :: languages(3), n, l, k, group, unit, ordinal
+        integer :: languages(3), n, l, k, group, unit, ordinal, analysis
         own = 0
         call languages_of(q, languages, n)
         call terms_of_word(word, languages(1), terms)
         if (terms%count == 0) return
         own = unit_before(q, terms, role)
+        if (own > 0) call share_unit(q, own, word)
         if (own > 0) return
         if (q%terms > TERMS_IN_QUESTION - ROOM) then
             q%is_cut = .true.
@@ -252,15 +259,17 @@ contains
         q%group(group)%written = word
         do l = 1, n
             if (l > 1) call terms_of_word(word, languages(l), terms)
+            analysis = analysis_of(languages(l))
             ordinal = 0
             do k = 1, terms%count
                 if (terms%kind(k) == WHOLE) call add_term(q, terms%text(k) (:terms%n(k)), &
-                    q%group(group)%whole, weight_of(role, 1.0_real32), .true.)
+                    q%group(group)%whole, weight_of(role, 1.0_real32), .true., analysis)
                 if (terms%kind(k) /= PART .or. role == EXCLUDED_GROUP) cycle
                 ordinal = ordinal + 1
                 if (terms%places > 1) ordinal = terms%place(k) + 1
                 call part_unit(q, group, ordinal, unit)
-                if (unit > 0) call add_term(q, terms%text(k) (:terms%n(k)), unit, weight_of(role, PARTS_WEIGHT), .true.)
+                if (unit > 0) call add_term(q, terms%text(k) (:terms%n(k)), unit, weight_of(role, PARTS_WEIGHT), &
+                    .true., analysis)
             end do
         end do
         associate (g => q%group(group))
@@ -295,6 +304,21 @@ contains
         end do
         unit = 0
     end function unit_before
+
+    pure subroutine share_unit(q, unit, word)
+        !! Two forms of a word, whose terms may differ in some languages. Then
+        !! each language takes those of all.
+        type(question_t), intent(inout) :: q
+        integer, intent(in) :: unit
+        character(len=*), intent(in) :: word
+        integer :: k
+        do k = 1, q%groups
+            if (q%group(k)%whole == unit .and. q%group(k)%written == word) return
+        end do
+        do k = 1, q%terms
+            if (q%term(k)%unit == unit) q%term(k)%is_of = .true.
+        end do
+    end subroutine share_unit
 
     subroutine part_unit(q, group, ordinal, unit)
         !! The unit of a part. The parts of a word have units that follow each other.
@@ -375,7 +399,8 @@ contains
         do l = 1, n
             call terms_of_word(word, languages(l), terms)
             do k = 1, terms%count
-                if (terms%kind(k) == WHOLE) call add_term(q, terms%text(k) (:terms%n(k)), unit, 0.0_real32, .false.)
+                if (terms%kind(k) == WHOLE) call add_term(q, terms%text(k) (:terms%n(k)), unit, 0.0_real32, .false., &
+                    analysis_of(languages(l)))
             end do
         end do
     end subroutine add_unsought
